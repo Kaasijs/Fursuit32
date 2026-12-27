@@ -5,19 +5,14 @@
 #include <Preferences.h>  // built into the ESP32 core — no new library install needed
 
 // ---------- Assignable pins ----------
-// These are the GPIOs the web page's setup wizard lets you pick from
-// and group into labeled sliders. This is a broad, generally-safe set
-// of PWM-capable OUTPUT pins common to ESP32 dev boards (D1 mini
-// clones included): it excludes GPIO0/1/2/3 (boot mode + UART),
-// GPIO6-11 (wired internally to flash — do not use), and GPIO34-39
-// (input-only, can't drive PWM — this is exactly the mistake that
-// bit us with the old GPIO35 wiring).
-//
-// If your specific board doesn't physically break out one of these
-// pins, that's fine — just don't select it in the wizard. Nothing
-// bad happens; an unassigned pin just never receives a duty write.
-const int ALLOWED_PINS[] = { 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33 };
-const int NUM_PINS = sizeof(ALLOWED_PINS) / sizeof(ALLOWED_PINS[0]);  // 18
+// The GPIOs that can drive an output. GPIO6-11 are wired to the flash,
+// GPIO34-39 are input only and GPIO3 is left to the USB chip, which drives it.
+// The web page and saved setups use the position in
+// this list, so only ever add new pins at the end.
+// GPIO0-2 also serve booting and USB (see the README), so there is no Serial
+// logging: it would drive GPIO1.
+const int ALLOWED_PINS[] = { 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 0, 1, 2 };
+const int NUM_PINS = sizeof(ALLOWED_PINS) / sizeof(ALLOWED_PINS[0]);  // 21
 
 // ---------- Battery monitoring ----------
 // Fixed hardware sense pin — not part of the configurable pin pool,
@@ -41,8 +36,8 @@ const float BATTERY_SMOOTHING_ALPHA = 0.15;  // lower = smoother/slower to react
 // slider flick to full speed doesn't yank a big current spike from
 // the battery all at once. Applied uniformly to all pins — harmless
 // for LEDs, meaningfully protective for anything with a motor.
-volatile uint8_t targetDuty[18] = { 0 };
-uint8_t currentDuty[18] = { 0 };
+volatile uint8_t targetDuty[NUM_PINS] = { 0 };
+uint8_t currentDuty[NUM_PINS] = { 0 };
 
 const unsigned long RAMP_INTERVAL_MS = 15;  // how often we take a step
 const uint8_t RAMP_STEP = 3;                // duty change per step (lower = gentler/slower ramp)
@@ -71,7 +66,7 @@ rmt_data_t stripBits[MAX_LEDS * 32];
 unsigned long lastStripTime = 0;
 
 // ---------- Persistent storage ----------
-// The 18 pins are always physically available — what's configurable
+// The 21 pins are always physically available — what's configurable
 // is which of them get grouped into which labeled slider. That
 // grouping is just an opaque JSON string as far as the ESP32 is
 // concerned; we don't parse it, just store/return it, so no JSON
@@ -93,8 +88,8 @@ String savedSiteSettings = "{}";
 
 // ---------- BLE UUIDs ----------
 // One characteristic per assignable pin, generated as
-// ...789a01 through ...789a12 (hex 1-18) to keep this file short
-// instead of hand-writing 18 #defines. Fixed-purpose characteristics
+// ...789a01 through ...789a15 (hex 1-21) to keep this file short
+// instead of hand-writing 21 #defines. Fixed-purpose characteristics
 // use a separate ...789bNN range so they can never collide.
 #define SERVICE_UUID "12345678-1234-1234-1234-123456789abc"
 #define BATTERY_UUID "12345678-1234-1234-1234-123456789b01"
@@ -105,12 +100,12 @@ String savedSiteSettings = "{}";
 
 String pinCharUuid(int index) {
   char buf[6];
-  snprintf(buf, sizeof(buf), "%02x", index + 1);  // 01..12 (hex)
+  snprintf(buf, sizeof(buf), "%02x", index + 1);  // 01..15 (hex)
   return "12345678-1234-1234-1234-123456789a" + String(buf);
 }
 
 BLEServer *pServer = nullptr;
-BLECharacteristic *pPinChars[18];
+BLECharacteristic *pPinChars[NUM_PINS];
 BLECharacteristic *pCharBattery = nullptr;
 BLECharacteristic *pCharConfig = nullptr;
 BLECharacteristic *pCharName = nullptr;
@@ -122,11 +117,9 @@ bool deviceConnected = false;
 class ServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer *server) override {
     deviceConnected = true;
-    Serial.println("Client connected");
   }
   void onDisconnect(BLEServer *server) override {
     deviceConnected = false;
-    Serial.println("Client disconnected — restarting advertising");
     BLEDevice::startAdvertising();
   }
 };
@@ -146,7 +139,6 @@ class PwmPinCallback : public BLECharacteristicCallbacks {
       size_t len = characteristic->getLength();
       if (len > 0 && data != nullptr) {
         targetDuty[index] = data[0];
-        Serial.printf("Pin idx %d (GPIO%d) -> target %d\n", index, ALLOWED_PINS[index], targetDuty[index]);
       }
     }
   private:
@@ -179,10 +171,13 @@ uint8_t readBatteryPercent() {
     smoothedBatteryPercent += (rawPercent - smoothedBatteryPercent) * BATTERY_SMOOTHING_ALPHA;
   }
 
-  Serial.printf("Battery debug -> pin: %u mV, raw: %.0f%%, smoothed: %.0f%%\n",
-                pinMilliVolts, rawPercent, smoothedBatteryPercent);
-
   return (uint8_t)smoothedBatteryPercent;
+}
+
+// Holds an unused pin low
+void releasePin(int pin) {
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, LOW);
 }
 
 // Switches a pin off and makes it read back as off
@@ -210,8 +205,6 @@ class ConfigCallback : public BLECharacteristicCallbacks {
     prefs.putString("cfg", savedChannelConfig);
 
     for (int i = 0; i < NUM_PINS; i++) clearPin(i);
-
-    Serial.println("Config saved: " + savedChannelConfig);
   }
 };
 
@@ -230,7 +223,6 @@ class NameCallback : public BLECharacteristicCallbacks {
     for (size_t i = 0; i < len; i++) newName += (char)data[i];
 
     prefs.putString("name", newName);
-    Serial.println("Name changed to '" + newName + "' — restarting to re-advertise...");
     delay(300);  // give the BLE write response a moment to actually go out before we drop the connection
     ESP.restart();
   }
@@ -249,8 +241,6 @@ class SiteCallback : public BLECharacteristicCallbacks {
 
     savedSiteSettings = newSettings;
     prefs.putString("site", savedSiteSettings);
-
-    Serial.println("Site settings saved: " + savedSiteSettings);
   }
 };
 
@@ -271,7 +261,7 @@ class StripCallback : public BLECharacteristicCallbacks {
 };
 
 // A pin holds a PWM channel only while its duty is above 0: the ESP32
-// has 16 channels but there are 18 assignable pins.
+// has 16 channels but there are 21 assignable pins.
 void setDuty(int i, uint8_t duty) {
   int pin = ALLOWED_PINS[i];
   if (duty == currentDuty[i]) return;
@@ -282,8 +272,7 @@ void setDuty(int i, uint8_t duty) {
   ledcWrite(pin, duty);
   if (duty == 0) {
     ledcDetach(pin);
-    pinMode(pin, OUTPUT);
-    digitalWrite(pin, LOW);
+    releasePin(pin);
   }
   currentDuty[i] = duty;
 }
@@ -350,8 +339,7 @@ void updateStrip() {
       memset(frame, 0, sizeof(frame));
       sendStrip(pin, 0, 0);
       rmtDeinit(pin);
-      pinMode(pin, OUTPUT);
-      digitalWrite(pin, LOW);
+      releasePin(pin);
       clearPin(stripIndex);
       stripIndex = -1;
     }
@@ -373,18 +361,11 @@ void updateStrip() {
 }
 
 void setup() {
-  Serial.begin(115200);
-  delay(500);
-  Serial.println("Starting Fursuit32...");
-
   // ---- Load saved channel config, name, and site settings from flash ----
   prefs.begin("fursuit32", false);
   savedChannelConfig = prefs.getString("cfg", "[]");
   savedDeviceName = prefs.getString("name", "Fursuit32");
   savedSiteSettings = prefs.getString("site", "{}");
-  Serial.println("Loaded config: " + savedChannelConfig);
-  Serial.println("Loaded name: " + savedDeviceName);
-  Serial.println("Loaded site settings: " + savedSiteSettings);
   uint8_t saved[2];
   if (prefs.getBytes("strip", saved, 2) == 2 && saved[1] <= MAX_LEDS) {
     strip[0] = saved[0];
@@ -393,23 +374,20 @@ void setup() {
 
   // ---- Hold every assignable pin low ----
   // PWM is attached later, per pin, when it is first switched on.
-  for (int i = 0; i < NUM_PINS; i++) {
-    pinMode(ALLOWED_PINS[i], OUTPUT);
-    digitalWrite(ALLOWED_PINS[i], LOW);
-  }
+  for (int i = 0; i < NUM_PINS; i++) releasePin(ALLOWED_PINS[i]);
 
   // ---- Set up BLE ----
   BLEDevice::init(savedDeviceName.c_str());
   pServer = BLEDevice::createServer();
   pServer->setCallbacks(new ServerCallbacks());
 
-  // With 23 characteristics on this service (18 pins + battery + config
+  // With 26 characteristics on this service (21 pins + battery + config
   // + name + site + strip), the default handle count from createService(uuid)
   // isn't nearly enough — each characteristic needs its own GATT
   // handles, and running out mid-setup breaks the service silently
   // (which looks like "can't connect" from the phone's side, since the
   // service never finishes registering correctly). 80 handles gives
-  // comfortable headroom above the ~49 actually needed.
+  // comfortable headroom above the ~53 actually needed.
   BLEService *pService = pServer->createService(BLEUUID(SERVICE_UUID), 80);
 
   for (int i = 0; i < NUM_PINS; i++) {
@@ -466,8 +444,6 @@ void setup() {
   pAdvertising->addServiceUUID(SERVICE_UUID);
   pAdvertising->setScanResponse(true);
   BLEDevice::startAdvertising();
-
-  Serial.println("Fursuit32 BLE advertising started. Look for '" + savedDeviceName + "' in your BLE scanner app.");
 }
 
 void loop() {

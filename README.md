@@ -21,6 +21,20 @@ Fursuit32 uses Bluetooth Low Energy (BLE), allowing you to configure and customi
 6.2. You can customize the name and images by pressing **Settings**.
 7. Customize it to your needs and have fun!
 
+# Pins
+You can use GPIO 0-2, 4, 5, 12-19, 21-23, 25-27, 32 and 33, 16 at a time on sliders. GPIO 3 is left to the USB chip, 6-11 are wired to the flash and 34-39 can't drive anything (35 reads the battery).
+
+Some pins have a second job, so use them last:
+
+| Pin | Watch out for |
+|---|---|
+| GPIO 0 | Boot mode pin. If your wiring pulls it low at power-on, the board waits for an upload instead of starting. |
+| GPIO 1 (TX) | Sends boot messages at power-on, so whatever is on it may flicker or twitch. Unplug it if uploading fails. |
+| GPIO 2 | Onboard LED on the D1 mini32. If your wiring pulls it high, uploading fails. |
+| GPIO 5, 12, 15 | Read at power-on. GPIO 12 pulled high stops the board from starting. |
+
+The new pins need the current sketch flashed. The sketch no longer prints to the Serial Monitor.
+
 # LED strip (SK6812 RGBW, 3 pin)
 In **Settings** pick the data pin and the number of LEDs (up to 150). Then pick a colour on the wheel (the centre is the white LED on its own) and an effect: Static, Rainbow, Chase, Theater or Blink.
 
@@ -31,7 +45,7 @@ In **Settings** pick the data pin and the number of LEDs (up to 150). Then pick 
 | ESP32 power | Keep your current supply, or feed the board's 5V/VCC pin from the converter. Never put 5V or the raw LiPo on 3V3, and never power the strip from 3V3. |
 | Ground | Strip, converter and ESP32 grounds all joined. |
 | Capacitor | 1000 µF (6.3V+) across the strip's 5V and GND. + leg to 5V. |
-| Data | Data pin (GPIO 23 is a good one) → level shifter → 330-470 Ω resistor → DIN. Avoid GPIO 5, 12, 14 and 15. |
+| Data | Data pin (GPIO 23 is a good one) → level shifter → 330-470 Ω resistor → DIN. Avoid GPIO 0-2, 5, 12, 14 and 15. |
 | Switch | If you add one, put it in the strip's +5V wire, never in GND. |
 | Battery | A protected LiPo cell. |
 

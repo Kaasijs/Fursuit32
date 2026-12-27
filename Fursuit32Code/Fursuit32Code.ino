@@ -52,6 +52,24 @@ unsigned long lastRampTime = 0;
 const int PWM_FREQ = 5000;       // 5 kHz, fine for LEDs/motors
 const int PWM_RESOLUTION = 8;    // 8-bit -> duty range 0-255
 
+// ---------- LED strip (SK6812 RGBW, one data pin) ----------
+const int MAX_LEDS = 150;
+const uint32_t STRIP_MAX_MA = 500;     // raise only if the strip's 5 V supply can take it
+const uint32_t MA_PER_CHANNEL = 20;    // per LED per colour at full, rounded up
+const unsigned long STRIP_INTERVAL_MS = 20;  // one animation frame
+
+// Same order as the web page's effect buttons
+enum { FX_STATIC, FX_RAINBOW, FX_CHASE, FX_THEATER, FX_BLINK, FX_COUNT };
+
+// Same 8 bytes as the strip characteristic:
+// pin index (255 = no strip), LED count, R, G, B, W, brightness, effect
+volatile uint8_t strip[8] = { 255, 0, 255, 40, 90, 0, 0, FX_STATIC };  // boots dark: pink at brightness 0
+uint8_t frame[MAX_LEDS][4];            // one animation frame, R G B W per LED
+const uint8_t WIRE_ORDER[4] = { 1, 0, 2, 3 };  // the strip wants G R B W
+int stripIndex = -1;                   // ALLOWED_PINS index RMT drives now, -1 = none
+rmt_data_t stripBits[MAX_LEDS * 32];
+unsigned long lastStripTime = 0;
+
 // ---------- Persistent storage ----------
 // The 18 pins are always physically available — what's configurable
 // is which of them get grouped into which labeled slider. That
@@ -83,6 +101,7 @@ String savedSiteSettings = "{}";
 #define CONFIG_UUID  "12345678-1234-1234-1234-123456789b02"
 #define NAME_UUID    "12345678-1234-1234-1234-123456789b03"
 #define SITE_UUID    "12345678-1234-1234-1234-123456789b04"
+#define STRIP_UUID   "12345678-1234-1234-1234-123456789b05"
 
 String pinCharUuid(int index) {
   char buf[6];
@@ -166,6 +185,13 @@ uint8_t readBatteryPercent() {
   return (uint8_t)smoothedBatteryPercent;
 }
 
+// Switches a pin off and makes it read back as off
+void clearPin(int i) {
+  uint8_t zero = 0;
+  targetDuty[i] = 0;
+  pPinChars[i]->setValue(&zero, 1);
+}
+
 // Saves whatever JSON the page writes here straight to flash, no
 // parsing needed on this side. Also zeroes every pin's target duty
 // as a safety measure — if the page is reassigning which pins mean
@@ -183,7 +209,7 @@ class ConfigCallback : public BLECharacteristicCallbacks {
     savedChannelConfig = newConfig;
     prefs.putString("cfg", savedChannelConfig);
 
-    for (int i = 0; i < NUM_PINS; i++) targetDuty[i] = 0;
+    for (int i = 0; i < NUM_PINS; i++) clearPin(i);
 
     Serial.println("Config saved: " + savedChannelConfig);
   }
@@ -228,6 +254,124 @@ class SiteCallback : public BLECharacteristicCallbacks {
   }
 };
 
+// Colour and effect changes are not saved; only the pin and LED count are.
+class StripCallback : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *characteristic) override {
+    uint8_t *data = characteristic->getData();
+    if (characteristic->getLength() != sizeof(strip) ||
+        (data[0] >= NUM_PINS && data[0] != 255) || data[1] > MAX_LEDS || data[7] >= FX_COUNT) {
+      characteristic->setValue((uint8_t *)strip, sizeof(strip));  // keep reads truthful
+      return;
+    }
+
+    bool moved = data[0] != strip[0] || data[1] != strip[1];
+    for (size_t i = 0; i < sizeof(strip); i++) strip[i] = data[i];
+    if (moved) prefs.putBytes("strip", data, 2);
+  }
+};
+
+// A pin holds a PWM channel only while its duty is above 0: the ESP32
+// has 16 channels but there are 18 assignable pins.
+void setDuty(int i, uint8_t duty) {
+  int pin = ALLOWED_PINS[i];
+  if (duty == currentDuty[i]) return;
+  if (currentDuty[i] == 0 && !ledcAttach(pin, PWM_FREQ, PWM_RESOLUTION)) {
+    clearPin(i);  // all 16 channels busy: drop the request, don't start it later
+    return;
+  }
+  ledcWrite(pin, duty);
+  if (duty == 0) {
+    ledcDetach(pin);
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, LOW);
+  }
+  currentDuty[i] = duty;
+}
+
+// Position 0-255 round the colour wheel, written as R G B
+void rainbow(uint8_t pos, uint8_t *px) {
+  uint8_t p = pos % 255, rise = p % 85 * 3, fall = 255 - rise;
+  if (p < 85)       { px[0] = fall; px[1] = rise; }  // red to green
+  else if (p < 170) { px[1] = fall; px[2] = rise; }  // green to blue
+  else              { px[2] = fall; px[0] = rise; }  // blue to red
+}
+
+// Draws the effect as it looks t milliseconds in. LEDs past `count` stay
+// black, so shortening the strip clears the rest.
+void drawFrame(const uint8_t *rgbw, int count, uint8_t effect, unsigned long t) {
+  memset(frame, 0, sizeof(frame));
+  for (int i = 0; i < count; i++) {
+    if (effect == FX_RAINBOW) {
+      rainbow(i * 256 / count - t / 10, frame[i]);
+      continue;
+    }
+    bool lit = true;
+    if (effect == FX_CHASE)   lit = (i + count - t / 40 % count) % count <= count / 5;
+    if (effect == FX_THEATER) lit = (i + 3 - t / 120 % 3) % 3 == 0;
+    if (effect == FX_BLINK)   lit = t / 500 % 2 == 0;
+    if (lit) memcpy(frame[i], rgbw, 4);
+  }
+}
+
+// Dims frame[] and sends it. Brightness is a share of what the current budget
+// allows for this frame (counted as at least minSum, so theater's phases match).
+// 100 ns ticks, valid for both SK6812 datasheet revisions:
+// 0 = 0.3 us high, 0.9 low; 1 = 0.7 high, 0.6 low.
+void sendStrip(int pin, uint32_t brightness, uint32_t minSum) {
+  const uint8_t *bytes = &frame[0][0];
+  uint32_t sum = 0;
+  for (size_t i = 0; i < sizeof(frame); i++) sum += bytes[i];
+  sum = max(sum, minSum);
+  uint32_t mA = max<uint32_t>(sum * MA_PER_CHANNEL / 255, STRIP_MAX_MA);
+
+  for (size_t i = 0; i < sizeof(frame); i++) {
+    uint8_t value = frame[i / 4][WIRE_ORDER[i % 4]] * brightness * STRIP_MAX_MA / (255 * mA);
+    for (int bit = 0; bit < 8; bit++) {
+      bool one = value & (0x80 >> bit);
+      rmt_data_t &symbol = stripBits[i * 8 + bit];
+      symbol.level0 = 1;
+      symbol.duration0 = one ? 7 : 3;
+      symbol.level1 = 0;
+      symbol.duration1 = one ? 6 : 9;
+    }
+  }
+  rmtWrite(pin, stripBits, sizeof(frame) * 8, 100);
+}
+
+// Runs from loop() only. Resending every time also repairs a frame that
+// a Bluetooth or flash-write interrupt corrupted.
+void updateStrip() {
+  uint8_t pinByte = strip[0];  // read once: the BLE task can change it
+  int wanted = pinByte < NUM_PINS ? pinByte : -1;
+
+  if (wanted != stripIndex) {
+    if (stripIndex >= 0) {             // blank and release the old pin
+      int pin = ALLOWED_PINS[stripIndex];
+      memset(frame, 0, sizeof(frame));
+      sendStrip(pin, 0, 0);
+      rmtDeinit(pin);
+      pinMode(pin, OUTPUT);
+      digitalWrite(pin, LOW);
+      clearPin(stripIndex);
+      stripIndex = -1;
+    }
+    if (wanted >= 0) {                 // take the new pin away from PWM
+      clearPin(wanted);
+      setDuty(wanted, 0);
+      // All 8 RMT memory blocks: fewest refill interrupts to be late for
+      if (rmtInit(ALLOWED_PINS[wanted], RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_8, 10000000)) stripIndex = wanted;
+    }
+  }
+  if (stripIndex < 0) return;
+
+  uint8_t rgbw[4] = { strip[2], strip[3], strip[4], strip[5] };
+  int count = strip[1];
+  uint8_t effect = strip[7];
+  drawFrame(rgbw, count, effect, millis());
+  uint32_t fullestPhase = (count + 2) / 3 * (rgbw[0] + rgbw[1] + rgbw[2] + rgbw[3]);
+  sendStrip(ALLOWED_PINS[stripIndex], strip[6], effect == FX_THEATER ? fullestPhase : 0);
+}
+
 void setup() {
   Serial.begin(115200);
   delay(500);
@@ -241,15 +385,17 @@ void setup() {
   Serial.println("Loaded config: " + savedChannelConfig);
   Serial.println("Loaded name: " + savedDeviceName);
   Serial.println("Loaded site settings: " + savedSiteSettings);
+  uint8_t saved[2];
+  if (prefs.getBytes("strip", saved, 2) == 2 && saved[1] <= MAX_LEDS) {
+    strip[0] = saved[0];
+    strip[1] = saved[1];
+  }
 
-  // ---- Set up PWM (LEDC) on every assignable pin ----
-  // All 18 get attached and zeroed regardless of whether they're
-  // currently part of a configured slider — harmless, since nothing
-  // draws current until its target duty is set above 0, which only
-  // happens for pins the page actually writes to.
+  // ---- Hold every assignable pin low ----
+  // PWM is attached later, per pin, when it is first switched on.
   for (int i = 0; i < NUM_PINS; i++) {
-    ledcAttach(ALLOWED_PINS[i], PWM_FREQ, PWM_RESOLUTION);
-    ledcWrite(ALLOWED_PINS[i], 0);
+    pinMode(ALLOWED_PINS[i], OUTPUT);
+    digitalWrite(ALLOWED_PINS[i], LOW);
   }
 
   // ---- Set up BLE ----
@@ -257,13 +403,13 @@ void setup() {
   pServer = BLEDevice::createServer();
   pServer->setCallbacks(new ServerCallbacks());
 
-  // With 22 characteristics on this service (18 pins + battery + config
-  // + name + site), the default handle count from createService(uuid)
+  // With 23 characteristics on this service (18 pins + battery + config
+  // + name + site + strip), the default handle count from createService(uuid)
   // isn't nearly enough — each characteristic needs its own GATT
   // handles, and running out mid-setup breaks the service silently
   // (which looks like "can't connect" from the phone's side, since the
   // service never finishes registering correctly). 80 handles gives
-  // comfortable headroom above the ~45 actually needed.
+  // comfortable headroom above the ~49 actually needed.
   BLEService *pService = pServer->createService(BLEUUID(SERVICE_UUID), 80);
 
   for (int i = 0; i < NUM_PINS; i++) {
@@ -271,7 +417,7 @@ void setup() {
         pinCharUuid(i),
         BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_READ);
     pPinChars[i]->setCallbacks(new PwmPinCallback(i));
-    pPinChars[i]->setValue("0");
+    clearPin(i);
   }
 
   // Battery is read-only from the client's side — the page polls
@@ -306,6 +452,13 @@ void setup() {
   pCharSite->setCallbacks(new SiteCallback());
   pCharSite->setValue((uint8_t *)savedSiteSettings.c_str(), savedSiteSettings.length());
 
+  // LED strip: read (current state) and write (new state), 8 bytes
+  BLECharacteristic *pCharStrip = pService->createCharacteristic(
+      STRIP_UUID,
+      BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
+  pCharStrip->setCallbacks(new StripCallback());
+  pCharStrip->setValue((uint8_t *)strip, sizeof(strip));
+
   pService->start();
 
   // Start advertising so phones can find it
@@ -321,19 +474,19 @@ void loop() {
   unsigned long now = millis();
 
   if (now - lastRampTime >= RAMP_INTERVAL_MS) {
-    lastRampTime = now;
+    lastRampTime += RAMP_INTERVAL_MS;  // not "= now": strip frames must not slow the ramp
 
     for (int i = 0; i < NUM_PINS; i++) {
-      uint8_t target = targetDuty[i];  // snapshot — BLE task could change it mid-loop
-      if (currentDuty[i] == target) continue;
-
-      if (currentDuty[i] < target) {
-        currentDuty[i] = min((int)target, currentDuty[i] + RAMP_STEP);
-      } else {
-        currentDuty[i] = max((int)target, currentDuty[i] - RAMP_STEP);
-      }
-      ledcWrite(ALLOWED_PINS[i], currentDuty[i]);
+      if (i == stripIndex) continue;
+      int target = targetDuty[i];  // snapshot — BLE task could change it mid-loop
+      int step = constrain(target - currentDuty[i], -RAMP_STEP, RAMP_STEP);
+      setDuty(i, currentDuty[i] + step);
     }
+  }
+
+  if (now - lastStripTime >= STRIP_INTERVAL_MS) {
+    lastStripTime = now;
+    updateStrip();
   }
 
   if (now - lastBatteryReadTime >= BATTERY_READ_INTERVAL_MS) {

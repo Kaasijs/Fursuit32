@@ -4,1032 +4,614 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Fursuit32</title>
+<script>document.documentElement.dataset.theme = localStorage.fursuit32Theme || 'dark';</script>
 <style>
   :root {
-    --blue: #5BCEFA;
-    --pink: #F5A9B8;
-    --white: #FFFFFF;
-    --bg: #131213;
-    --panel: #1c1c1f;
-    --panel-line: #2a2a2e;
-    --text-dim: #8a8a90;
-    --bg-image: url("background.png?v=2");
+    --blue: #5bcefa; --pink: #f5a9b8;
+    --bg: #fff7fa; --surface: #fff; --ink: #3a1530; --ink-soft: #7d5470;
+    --tint-a: #d8f2fd; --tint-b: #fde4ea; --line: #f1dbe4;
+    --outline: #2a1225; --danger: #e5383b; --ok: #2fbf71; --idle: #9a8f98;
+    --shadow: 4px 4px 0 rgba(58, 21, 48, .35);
+    --text-shadow: 3px 3px 0 rgba(42, 18, 37, .5);
+    --radius: 20px; --pill: 999px; --ease: cubic-bezier(.34, 1.56, .64, 1);
+    --tile: url(tile-light.jpg);
+    color-scheme: light;
   }
-
+  :root[data-theme='dark'] {
+    --bg: #1b1220; --surface: #271a2e; --ink: #fff; --ink-soft: #d8c2cf;
+    --tint-a: #1c3a4a; --tint-b: #4a2638; --line: #3a2842;
+    --shadow: 4px 4px 0 rgba(0, 0, 0, .6);
+    --tile: url(tile-dark.jpg);
+    color-scheme: dark;
+  }
   * { box-sizing: border-box; }
-
-  html, body {
-    margin: 0;
-    min-height: 100vh;
-    background:
-      linear-gradient(180deg, rgba(0, 0, 0, 0.607) 0%, rgba(0, 0, 0, 0.707) 30%, rgba(31, 24, 29, 0.96) 100%),
-      var(--bg-image) center top / cover no-repeat;
-    background-color: var(--bg);
-    color: var(--white);
-    font-family: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-    -webkit-font-smoothing: antialiased;
-  }
-
+  [hidden] { display: none !important; }
+  html { overflow: auto; }  /* keeps body's clip off the viewport, so the page scrolls */
   body {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    padding: clamp(1rem, 4vw, 3rem);
-    gap: clamp(1rem, 3vw, 1.75rem);
+    margin: 0; min-height: 100vh; position: relative; overflow: clip;
+    background: var(--bg); color: var(--ink);
+    font: 1.4rem/1.55 ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
+  }
+  body::before {
+    content: ''; position: absolute; inset: calc(-1 * var(--step, 400px)) 0 0; z-index: -1;
+    background: var(--tile) 0 0 / 400px;
+    animation: drift 25s linear infinite;
+  }
+  @keyframes drift { to { transform: translateY(var(--step, 400px)); } }
+
+  main, .view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  main {
+    width: min(480px, 100% - 32px); margin: 0 auto;
+    padding: calc(16px + env(safe-area-inset-top)) 0 calc(40px + env(safe-area-inset-bottom));
+  }
+  h1, h2 { margin: 0; line-height: 1.1; overflow-wrap: anywhere; }
+  h1 { font-size: clamp(1.5rem, 8vw, 2.6rem); min-width: 0; }
+  h2 { font-size: 2.4rem; }
+  .title { width: 100%; max-width: 440px; justify-self: center; }
+  .photo h1 { color: #fff; text-shadow: var(--text-shadow); }
+
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .between { justify-content: space-between; }
+  .center { justify-content: center; }
+  header { display: flex; align-items: center; gap: 10px; }
+  .dot { flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--idle); }
+  .dot.on { background: var(--ok); }
+  #themeBtn { margin-left: auto; flex: none; padding: 0; }
+  #battery { flex: none; padding: 6px 12px; font-size: 1.2rem; }
+  #battery.low { background: var(--pink); color: var(--outline); }
+
+  .card { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); padding: 28px 24px; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .chip {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    min-height: 44px; min-width: 44px; padding: 6px 20px; border: 0; border-radius: var(--pill);
+    background: var(--tint-b); color: var(--ink); font: inherit; font-weight: 700; text-decoration: none;
+    box-shadow: var(--shadow); cursor: pointer; transition: transform .3s var(--ease), background .2s;
+  }
+  .chip.blue { background: var(--tint-a); }
+  .chip.on { background: var(--ink); color: var(--bg); }
+  .chip.big { min-height: 56px; background: var(--pink); color: var(--outline); }
+  .chip.danger { background: var(--danger); color: #fff; }
+  .chip:disabled { opacity: .4; cursor: default; }
+  @media (hover: hover) { .chip:not(:disabled):hover { transform: translateY(-4px) rotate(-1.5deg); } }
+  .chip:not(:disabled):active { transform: translate(2px, 2px); box-shadow: none; }
+
+  /* Every slider: colour from --c, filled part from --v (0-100) */
+  .slider { display: grid; font-weight: 700; }
+  .slider span { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; overflow-wrap: anywhere; }
+  small { font-size: 1rem; font-weight: 400; color: var(--ink-soft); text-align: right; }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 48px; margin: 0; background: none; touch-action: none; }
+  input[type=range]::-webkit-slider-runnable-track {
+    height: 28px; border-radius: var(--pill);
+    background: linear-gradient(90deg, var(--c) calc(var(--v) * 1%), var(--line) 0);
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 40px; height: 40px; margin-top: -6px; border-radius: 50%;
+    background: #fff; border: 4px solid var(--outline); box-shadow: var(--shadow);
+  }
+  input:disabled { opacity: .4; }
+
+  .wheel {
+    position: relative; justify-self: center; width: 100%; max-width: 280px; aspect-ratio: 1;
+    border-radius: 50%; border: 4px solid var(--outline); box-shadow: var(--shadow);
+    background: radial-gradient(closest-side, #fff, transparent), conic-gradient(red, yellow, lime, cyan, blue, magenta, red);
+    background-origin: border-box; touch-action: none; cursor: crosshair;
+    -webkit-user-select: none; user-select: none;
+  }
+  .knob {
+    position: absolute; width: 36px; height: 36px; margin: -18px; border-radius: 50%;
+    border: 4px solid #fff; box-shadow: 0 0 0 3px var(--outline); pointer-events: none;
   }
 
-  header {
-    width: 100%;
-    max-width: 480px;
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-
-  .title-wrap {
-    display: flex;
-    justify-content: center;
-    width: 100%;
-  }
-
-  .title-img {
-    width: clamp(150px, 42vw, 230px);
-    height: auto;
-    filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.55));
-  }
-
-  h1 {
-    font-size: clamp(1.1rem, 4vw, 1.4rem);
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    margin: 0;
-    text-transform: uppercase;
-  }
-
-  .subtitle {
-    color: var(--text-dim);
-    font-size: 0.8rem;
-    margin: 0;
-  }
-
-  .status-row {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    margin-top: 0.4rem;
-  }
-
-  .status-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--text-dim);
-    flex-shrink: 0;
-  }
-
-  .status-dot.connected {
-    background: var(--blue);
-    box-shadow: 0 0 0 0 rgba(91, 206, 250, 0.6);
-    animation: pulse 2s infinite;
-  }
-
-  @keyframes pulse {
-    0%   { box-shadow: 0 0 0 0 rgba(91, 206, 250, 0.55); }
-    70%  { box-shadow: 0 0 0 10px rgba(91, 206, 250, 0); }
-    100% { box-shadow: 0 0 0 0 rgba(91, 206, 250, 0); }
-  }
-
-  .status-text {
-    font-size: 0.82rem;
-    color: var(--text-dim);
-  }
-
-  .status-text.connected { color: var(--white); }
-
-  button.connect-btn {
-    font-family: inherit;
-    font-size: 0.85rem;
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
-    color: var(--bg);
-    background: linear-gradient(90deg, var(--blue), var(--pink));
-    border: none;
-    border-radius: 8px;
-    padding: 0.85rem 1.2rem;
-    cursor: pointer;
-    width: 100%;
-    max-width: 480px;
-    box-shadow: 0 4px 20px rgba(91, 206, 250, 0.25), 0 4px 20px rgba(245, 169, 184, 0.15);
-    transition: opacity 0.15s ease, transform 0.1s ease;
-  }
-
-  button.connect-btn:active { transform: scale(0.98); }
-  button.connect-btn:disabled { opacity: 0.4; cursor: default; }
-  button.connect-btn:not(:disabled):hover { opacity: 0.92; }
-
-  .panel {
-    width: 100%;
-    max-width: 480px;
-    background: rgba(20, 20, 23, 0.88);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    border: 1px solid var(--panel-line);
-    border-radius: 16px;
-    padding: clamp(1.25rem, 4vw, 2rem);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(91, 206, 250, 0.06);
-  }
-
-  .sliders {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: clamp(0.75rem, 3vw, 1.5rem);
-  }
-
-  .slider-col {
-    flex: 1;
-    min-width: 70px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.75rem;
-  }
-
-  .slider-label {
-    font-size: 0.75rem;
-    letter-spacing: 0.05em;
-    color: var(--text-dim);
-    text-transform: uppercase;
-    text-align: center;
-  }
-
-  .slider-value {
-    font-size: 1.05rem;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* vertical range slider, cross-browser-ish */
-  .slider-track {
-    position: relative;
-    width: 100%;
-    height: clamp(200px, 45vw, 340px);
-    display: flex;
-    justify-content: center;
-  }
-
-  input[type="range"].vslider {
-    writing-mode: vertical-lr;
-    direction: rtl;
-    width: 64px;
-    height: 100%;
-    -webkit-appearance: none;
-    appearance: none;
-    background: transparent;
-    cursor: pointer;
-    touch-action: none;
-  }
-
-  input[type="range"].vslider::-webkit-slider-runnable-track {
-    width: 22px;
-    border-radius: 11px;
-    background: var(--panel-line);
-  }
-
-  input[type="range"].vslider::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    background: var(--white);
-    border: 4px solid var(--bg);
-    margin-left: -11px;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-  }
-
-  input[type="range"].vslider::-moz-range-track {
-    width: 22px;
-    border-radius: 11px;
-    background: var(--panel-line);
-  }
-
-  input[type="range"].vslider::-moz-range-thumb {
-    width: 38px;
-    height: 38px;
-    border-radius: 50%;
-    background: var(--white);
-    border: 4px solid var(--bg);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-  }
-
-  .pin-name {
-    font-size: 0.68rem;
-    color: var(--text-dim);
-    text-align: center;
-  }
-
-  footer {
-    max-width: 480px;
-    width: 100%;
-    color: var(--text-dim);
-    font-size: 0.72rem;
-    line-height: 1.5;
-    text-align: center;
-  }
-
-  footer a.subtitle {
-    color: var(--text-dim);
-    text-decoration: none;
-    transition: color 0.2s ease;
-  }
-
-  footer a.subtitle:hover {
-    color: var(--pink);
-  }
-
-  .browser-warning {
-    max-width: 480px;
-    width: 100%;
-    background: #2a1f1f;
-    border: 1px solid #4a3030;
-    border-radius: 10px;
-    padding: 0.9rem 1rem;
-    font-size: 0.8rem;
-    color: #f0b0b0;
-    line-height: 1.5;
-    display: none;
-  }
-
-  .battery-row {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    margin-top: 0.5rem;
-    opacity: 0.5;
-    transition: opacity 0.2s ease;
-  }
-
-  .battery-row.visible { opacity: 1; }
-
-  .battery-icon {
-    position: relative;
-    width: 30px;
-    height: 15px;
-    border: 2px solid var(--text-dim);
-    border-radius: 3px;
-    display: flex;
-    align-items: center;
-    padding: 2px;
-  }
-
-  .battery-icon::after {
-    content: '';
-    position: absolute;
-    right: -5px;
-    top: 4px;
-    width: 3px;
-    height: 5px;
-    background: var(--text-dim);
-    border-radius: 0 2px 2px 0;
-  }
-
-  .battery-fill {
-    height: 100%;
-    width: 0%;
-    background: var(--blue);
-    border-radius: 1px;
-    transition: width 0.4s ease, background 0.4s ease;
-  }
-
-  .battery-fill.low { background: var(--pink); }
-
-  .battery-text {
-    font-size: 0.82rem;
-    color: var(--text-dim);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .hidden { display: none !important; }
-
-  button.secondary-btn {
-    font-family: inherit;
-    font-size: 0.78rem;
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
-    color: var(--text-dim);
-    background: transparent;
-    border: 1px solid var(--panel-line);
-    border-radius: 8px;
-    padding: 0.65rem 1rem;
-    cursor: pointer;
-    width: 100%;
-    max-width: 480px;
-    transition: color 0.15s ease, border-color 0.15s ease;
-  }
-
-  button.secondary-btn:hover { color: var(--white); border-color: var(--text-dim); }
-
-  .setup-hint {
-    color: var(--text-dim);
-    font-size: 0.78rem;
-    line-height: 1.5;
-    margin: 0 0 1.1rem 0;
-  }
-
-  .setup-panel h2, .customize-panel h2 {
-    font-size: 0.95rem;
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
-    margin: 0 0 0.4rem 0;
-  }
-
-  .channel-row {
-    border: 1px solid var(--panel-line);
-    border-radius: 10px;
-    padding: 0.9rem;
-    margin-bottom: 0.75rem;
-  }
-
-  .channel-row-top {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    margin-bottom: 0.7rem;
-  }
-
-  .channel-label-input, .text-input {
-    flex: 1;
-    font-family: inherit;
-    font-size: 0.85rem;
-    color: var(--white);
-    background: var(--bg);
-    border: 1px solid var(--panel-line);
-    border-radius: 6px;
-    padding: 0.5rem 0.6rem;
-    width: 100%;
-  }
-
-  .channel-label-input:focus, .text-input:focus {
-    outline: none;
-    border-color: var(--blue);
-  }
-
-  .remove-channel-btn {
-    font-family: inherit;
-    font-size: 0.9rem;
-    color: var(--text-dim);
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    padding: 0.3rem 0.5rem;
-    line-height: 1;
-  }
-
-  .remove-channel-btn:hover { color: var(--pink); }
-
-  .pin-checkboxes {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem 1rem;
-    max-height: 160px;
-    overflow-y: auto;
-    padding-right: 0.25rem;
-  }
-
-  .pin-checkbox-label {
-    display: flex;
-    align-items: center;
-    gap: 0.35rem;
-    font-size: 0.75rem;
-    color: var(--text-dim);
-    width: calc(33% - 0.7rem);
-  }
-
-  .pin-checkbox-label input { accent-color: var(--blue); }
-
-  .setup-error {
-    color: var(--pink);
-    font-size: 0.78rem;
-    margin: 0 0 0.75rem 0;
-    display: none;
-  }
-
-  .setup-error.visible { display: block; }
-
-  .setup-actions {
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-    margin-top: 1rem;
-  }
-
-  .field-group {
-    margin-bottom: 1rem;
-  }
-
-  .field-label {
-    display: block;
-    font-size: 0.72rem;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--text-dim);
-    margin-bottom: 0.4rem;
-  }
+  .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; font-weight: 700; }
+  .field input, .field select { font: inherit; font-weight: 400; color: var(--ink); background: var(--bg); border: 3px solid var(--line); border-radius: var(--pill); padding: 6px 16px; width: 100%; min-height: 48px; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .slider-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding-bottom: 16px; border-bottom: 3px solid var(--line); }
+  .slider-row .field { flex: 1; }
+  .pins .chip { padding: 4px 10px; box-shadow: none; }
+  #effects .chip { padding: 4px 14px; font-size: 1.15rem; }
+  .note { font-size: 1.1rem; color: var(--ink-soft); }
+  .error { color: var(--danger); font-weight: 700; }
+  footer { text-align: center; }
+  footer .chip { font-size: 1.1rem; }
 </style>
 </head>
 <body>
-
-  <div class="title-wrap">
-    <img src="title.png" alt="Kaasijs" class="title-img" id="titleImg">
-  </div>
+<main>
+  <img class="title" id="titleImg" src="title.png" alt="Kaasijs">
 
   <header>
-    <h1 id="deviceNameHeading">Fursuit32</h1>
-    <div class="status-row">
-      <div class="status-dot" id="statusDot"></div>
-      <span class="status-text" id="statusText">Not connected</span>
-    </div>
-    <div class="battery-row" id="batteryRow">
-      <div class="battery-icon">
-        <div class="battery-fill" id="batteryFill"></div>
-      </div>
-      <span class="battery-text" id="batteryText">--%</span>
-    </div>
+    <h1 id="deviceName">Fursuit32</h1>
+    <span class="dot" id="dot" role="img" aria-label="Not connected"></span>
+    <button class="chip blue" id="themeBtn" aria-label="Switch light or dark"></button>
+    <span class="chip" id="battery">--%</span>
   </header>
 
-  <div class="browser-warning" id="browserWarning">
-    This browser doesn't support Web Bluetooth. On iPhone, open this page inside the <strong>Bluefy</strong> app instead of Safari directly.
+  <p class="card" id="notice" role="status" hidden></p>
+
+  <button class="chip big" id="connectBtn" data-in="off connecting">Connect</button>
+
+  <div class="view" data-in="control">
+    <section class="card" id="stripCard">
+      <div class="row between">
+        <h2>Strip</h2>
+        <button class="chip" id="powerBtn">Off</button>
+      </div>
+      <div class="wheel" id="wheel" role="img" aria-label="Colour wheel: drag to pick a colour, centre for the white LED"><span class="knob" id="knob"></span></div>
+      <div class="row center" id="effects"></div>
+      <label class="slider" style="--c: var(--ink-soft)"><span>White <small id="whiteText"></small></span><input type="range" id="white" max="255"></label>
+      <label class="slider" style="--c: var(--pink)"><span>Brightness <small id="brightnessText"></small></span><input type="range" id="brightness" max="255"></label>
+    </section>
+    <section class="card" id="slidersCard">
+      <h2>Sliders</h2>
+      <div class="view" id="sliders"></div>
+    </section>
   </div>
 
-  <button class="connect-btn" id="connectBtn">Connect to Fursuit32</button>
-
-  <esp-web-install-button
-    id="flashButton"
-    class="hidden"
-    manifest="firmware/manifest.json">
-    <button slot="activate" class="secondary-btn">Flash latest firmware (USB)</button>
-    <span slot="unsupported"></span>
-    <span slot="not-allowed"></span>
-  </esp-web-install-button>
-
-  <div class="panel hidden" id="sliderPanel">
-    <div class="sliders" id="slidersContainer"></div>
+  <div class="view" data-in="settings">
+    <section class="card" id="stripSettings">
+      <h2>LED strip</h2>
+      <div class="split">
+        <label class="field">Data pin<select id="pin"></select></label>
+        <label class="field">LEDs<input type="number" id="count" min="0" max="150" inputmode="numeric"></label>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Sliders</h2>
+      <div class="view" id="rows"></div>
+      <div class="row"><button class="chip blue" id="addBtn">+ Add slider</button></div>
+    </section>
+    <section class="card">
+      <h2>Customize</h2>
+      <label class="field">Name<input id="name" maxlength="24" placeholder="Fursuit32"></label>
+      <label class="field">Title image URL<input id="icon" placeholder="title.png"></label>
+      <label class="field">Background image URL<input id="background" placeholder="stickers"></label>
+      <span class="note">A new name restarts the Fursuit32.</span>
+    </section>
+    <p class="card error" id="error" role="alert" hidden></p>
+    <button class="chip big" id="saveBtn">Save</button>
+    <button class="chip" id="cancelBtn">Cancel</button>
   </div>
 
-  <button class="secondary-btn hidden" id="reconfigureBtn">Reconfigure sliders</button>
-  <button class="secondary-btn hidden" id="customizeBtn">Customize name &amp; images</button>
+  <nav class="row center">
+    <button class="chip blue" id="settingsBtn" data-in="control">Settings</button>
+    <button class="chip" id="disconnectBtn" data-in="control settings">Disconnect</button>
+  </nav>
 
-  <div class="panel setup-panel hidden" id="setupPanel">
-    <h2>Set up your sliders</h2>
-    <p class="setup-hint">Pick which pins belong to each slider and give it a name. This is stored on the Fursuit32 itself, so it shows up the same way next time — from any device.</p>
-    <p class="setup-error" id="setupError"></p>
-    <div id="channelsContainer"></div>
-    <div class="setup-actions">
-      <button class="secondary-btn" id="addChannelBtn">+ Add slider</button>
-      <button class="connect-btn" id="saveConfigBtn">Save configuration</button>
-    </div>
-  </div>
+  <footer><a class="chip" href="https://github.com/Kaasijs/Fursuit32">A thingy made by Kaasijs UWU</a></footer>
+</main>
 
-  <div class="panel customize-panel hidden" id="customizePanel">
-    <h2>Customize</h2>
-    <p class="setup-hint">The Bluetooth name is stored on the Fursuit32 and requires a quick restart to apply. The image URLs just change how this page looks, on this device.</p>
-    <p class="setup-error" id="customizeError"></p>
-
-    <div class="field-group">
-      <label class="field-label" for="nameInput">Bluetooth / display name</label>
-      <input type="text" id="nameInput" class="text-input" maxlength="24" placeholder="Fursuit32">
-    </div>
-
-    <div class="field-group">
-      <label class="field-label" for="iconUrlInput">Title image URL</label>
-      <input type="text" id="iconUrlInput" class="text-input" placeholder="title.png">
-    </div>
-
-    <div class="field-group">
-      <label class="field-label" for="backgroundUrlInput">Background image URL</label>
-      <input type="text" id="backgroundUrlInput" class="text-input" placeholder="background.png">
-    </div>
-
-    <div class="setup-actions">
-      <button class="secondary-btn" id="closeCustomizeBtn">Cancel</button>
-      <button class="connect-btn" id="saveCustomizeBtn">Save</button>
-    </div>
-  </div>
-
-  <footer>
-    <a class="subtitle" href="https://github.com/Kaasijs/Fursuit32">A thingy made by Kaasijs UWU</a>
-  </footer>
-
-<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
 <script>
-  // ESP Web Tools flashing only works over USB via the Web Serial API,
-  // which exists in Chrome/Edge desktop and nowhere else — not iPhone
-  // Safari, not Bluefy (which only bridges Web Bluetooth, a different
-  // API), not Firefox. Feature-detect and just leave the button hidden
-  // everywhere else, rather than showing a button that would fail.
-  if ('serial' in navigator) {
-    document.getElementById('flashButton').classList.remove('hidden');
-  }
-</script>
-<script>
-  const SERVICE_UUID = '12345678-1234-1234-1234-123456789abc';
+  // Must match the sketch: ALLOWED_PINS, the effect order and MAX_LEDS
+  const PINS = [4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33];
+  const EFFECTS = ['Static', 'Rainbow', 'Chase', 'Theater', 'Blink'];
+  const MAX_LEDS = 150;
+  const NO_STRIP = 255;
 
-  // Must exactly match ALLOWED_PINS[] in the sketch, same order.
-  const ALLOWED_PINS = [4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33];
-  const PIN_LABELS = ALLOWED_PINS.map(p => `GPIO ${p}`);
+  const uuid = tail => '12345678-1234-1234-1234-123456789' + tail;
+  const SERVICE = uuid('abc');
+  const PIN_UUIDS = PINS.map((_, i) => uuid('a' + (i + 1).toString(16).padStart(2, '0')));
+  const BATTERY = uuid('b01'), CONFIG = uuid('b02'), NAME = uuid('b03'), SITE = uuid('b04'), STRIP = uuid('b05');
 
-  function pinCharUuid(i) {
-    return '12345678-1234-1234-1234-123456789a' + (i + 1).toString(16).padStart(2, '0');
-  }
-  const PIN_CHAR_UUIDS = ALLOWED_PINS.map((_, i) => pinCharUuid(i));
+  const $ = id => document.getElementById(id);
+  const el = (tag, props = {}, ...children) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  };
+  const encode = text => new TextEncoder().encode(text);
+  const parse = text => { try { return JSON.parse(text); } catch { return null; } };
+  const text = value => typeof value === 'string' ? value : '';
+  const fill = input => input.style.setProperty('--v', input.value / input.max * 100);
+  const percent = value => Math.round(value / 2.55) + '%';
 
-  const BATTERY_CHAR_UUID = '12345678-1234-1234-1234-123456789b01';
-  const CONFIG_CHAR_UUID  = '12345678-1234-1234-1234-123456789b02';
-  const NAME_CHAR_UUID    = '12345678-1234-1234-1234-123456789b03';
-  const SITE_CHAR_UUID    = '12345678-1234-1234-1234-123456789b04';
+  let device = null;
+  let chars = null;          // characteristics by UUID while connected
+  let deviceName = 'Fursuit32';
+  let site = { icon: '', background: '' };
+  let config = [];           // [{label, pins: [index into PINS]}], stored on the device
+  let configBroken = false;
+  let levels = [];           // one value 0-255 per slider
+  let strip = null;          // null with firmware that has no strip support
+  let draft = [];            // sliders being edited in Settings
+  let outputs = [];          // what sync() keeps the device equal to
+  let paused = false;
+  let lastBrightness = 128;
+  let mixedWhite = 0;        // white level mixed into the last wheel colour
 
-  const connectBtn = document.getElementById('connectBtn');
-  const statusDot = document.getElementById('statusDot');
-  const statusText = document.getElementById('statusText');
-  const browserWarning = document.getElementById('browserWarning');
-  const deviceNameHeading = document.getElementById('deviceNameHeading');
-  const titleImg = document.getElementById('titleImg');
+  // ---------- Bluetooth ----------
+  // Only one operation may run at a time, so everything goes through this queue
+  let queue = Promise.resolve();
+  const timeout = () => new Promise((_, reject) => setTimeout(reject, 5000, new Error('Bluetooth timed out')));
+  const gatt = operation => {
+    const next = queue.then(() => Promise.race([operation(), timeout()]));
+    queue = next.catch(() => {});
+    return next;
+  };
+  const read = c => gatt(() => c.readValue());
+  const readText = async c => new TextDecoder().decode(await read(c));
+  const write = (c, bytes) => gatt(() => c.writeValueWithResponse ? c.writeValueWithResponse(bytes) : c.writeValue(bytes));
 
-  const sliderPanel = document.getElementById('sliderPanel');
-  const slidersContainer = document.getElementById('slidersContainer');
-  const reconfigureBtn = document.getElementById('reconfigureBtn');
-  const customizeBtn = document.getElementById('customizeBtn');
-
-  const setupPanel = document.getElementById('setupPanel');
-  const channelsContainer = document.getElementById('channelsContainer');
-  const addChannelBtn = document.getElementById('addChannelBtn');
-  const saveConfigBtn = document.getElementById('saveConfigBtn');
-  const setupError = document.getElementById('setupError');
-
-  const customizePanel = document.getElementById('customizePanel');
-  const nameInput = document.getElementById('nameInput');
-  const iconUrlInput = document.getElementById('iconUrlInput');
-  const backgroundUrlInput = document.getElementById('backgroundUrlInput');
-  const saveCustomizeBtn = document.getElementById('saveCustomizeBtn');
-  const closeCustomizeBtn = document.getElementById('closeCustomizeBtn');
-  const customizeError = document.getElementById('customizeError');
-
-  const batteryRow = document.getElementById('batteryRow');
-  const batteryFill = document.getElementById('batteryFill');
-  const batteryText = document.getElementById('batteryText');
-
-  // sliders[] is rebuilt fresh every time we render the slider panel from
-  // config — each entry pairs a UI slider with the pin characteristic
-  // UUID(s) it should write to. lastSent/writing track state for the
-  // periodic sync loop below (see SYNC_INTERVAL_MS).
-  let sliders = [];
-
-  // Resolved BLECharacteristic objects, keyed by UUID, filled in on connect.
-  let characteristicsByUuid = {};
-  let batteryCharacteristic = null;
-  let configCharacteristic = null;
-  let nameCharacteristic = null;
-  let siteCharacteristic = null;
-  let bleDevice = null;
-  let currentConfig = [];          // [{label, pins:[pinIndex,...]}, ...]
-  let currentDeviceName = 'Fursuit32';
-  let currentSiteSettings = { icon: '', background: '' };
-
-  if (!navigator.bluetooth) {
-    browserWarning.style.display = 'block';
-    connectBtn.disabled = true;
-    connectBtn.textContent = 'Web Bluetooth unavailable';
-  }
-
-  function applyIcon(url) {
-    titleImg.src = url && url.trim() ? url.trim() : 'title.png';
-  }
-
-  function applyBackground(url) {
-    const target = url && url.trim() ? url.trim() : 'background.png?v=2';
-    document.documentElement.style.setProperty('--bg-image', `url("${target}")`);
-  }
-
-  function setConnected(isConnected) {
-    statusDot.classList.toggle('connected', isConnected);
-    statusText.classList.toggle('connected', isConnected);
-    statusText.textContent = isConnected ? 'Connected' : 'Not connected';
-    connectBtn.textContent = isConnected ? 'Disconnect' : 'Connect to Fursuit32';
-
-    if (!isConnected) {
-      sliderPanel.classList.add('hidden');
-      setupPanel.classList.add('hidden');
-      reconfigureBtn.classList.add('hidden');
-      customizeBtn.classList.add('hidden');
-      customizePanel.classList.add('hidden');
-    }
-  }
-
-  // ---------- Slider panel (control view) ----------
-  // Builds one vertical slider per channel in the config. Each channel
-  // can span multiple physical pins (e.g. two LED pins moving together
-  // under one "LEDs" slider) — writes go to every pin in that channel.
-  function renderSliderPanel(config) {
-    slidersContainer.innerHTML = '';
-    sliders = config.map((channel, idx) => {
-      const col = document.createElement('div');
-      col.className = 'slider-col';
-
-      const valueEl = document.createElement('div');
-      valueEl.className = 'slider-value';
-      valueEl.textContent = '0';
-      valueEl.style.color = idx % 2 === 0 ? 'var(--blue)' : 'var(--pink)';
-
-      const track = document.createElement('div');
-      track.className = 'slider-track';
-
-      const input = document.createElement('input');
-      input.type = 'range';
-      input.className = 'vslider';
-      input.min = '0';
-      input.max = '255';
-      input.value = '0';
-      input.id = `dyn-slider-${idx}`;
-
-      const labelEl = document.createElement('div');
-      labelEl.className = 'slider-label';
-      labelEl.textContent = channel.label;
-
-      const pinNameEl = document.createElement('div');
-      pinNameEl.className = 'pin-name';
-      pinNameEl.textContent = channel.pins.map(i => PIN_LABELS[i]).join(' + ');
-
-      track.appendChild(input);
-      col.append(valueEl, track, labelEl, pinNameEl);
-      slidersContainer.appendChild(col);
-
-      const gradientColor = idx % 2 === 0 ? 'var(--blue)' : 'var(--pink)';
-      const styleTag = document.createElement('style');
-      styleTag.textContent = `#${input.id}::-webkit-slider-runnable-track { background: linear-gradient(0deg, ${gradientColor} var(--fill, 0%), var(--panel-line) var(--fill, 0%)); }`;
-      document.head.appendChild(styleTag);
-      input.style.setProperty('--fill', '0%');
-
-      input.addEventListener('input', () => {
-        valueEl.textContent = input.value;
-        const pct = (input.value / input.max) * 100;
-        input.style.setProperty('--fill', pct + '%');
-      });
-
-      return {
-        input,
-        valueEl,
-        charUuids: channel.pins.map(i => PIN_CHAR_UUIDS[i]),
-        lastSent: null,
-        writing: false,
-      };
-    });
-
-    sliderPanel.classList.remove('hidden');
-    reconfigureBtn.classList.remove('hidden');
-    setupPanel.classList.add('hidden');
-  }
-
-  // ---------- Setup wizard ----------
-  function renderSetupPanel(existingConfig) {
-    channelsContainer.innerHTML = '';
-    setupError.classList.remove('visible');
-
-    const seed = existingConfig.length > 0
-      ? existingConfig
-      : [{ label: '', pins: [] }];
-
-    seed.forEach(channel => addChannelRow(channel.label, channel.pins));
-
-    setupPanel.classList.remove('hidden');
-    sliderPanel.classList.add('hidden');
-    reconfigureBtn.classList.add('hidden');
-  }
-
-  function addChannelRow(label = '', selectedPins = []) {
-    const row = document.createElement('div');
-    row.className = 'channel-row';
-
-    const top = document.createElement('div');
-    top.className = 'channel-row-top';
-
-    const labelInput = document.createElement('input');
-    labelInput.type = 'text';
-    labelInput.className = 'channel-label-input';
-    labelInput.placeholder = 'Slider name (e.g. LEDs)';
-    labelInput.maxLength = 20;
-    labelInput.value = label;
-
-    const removeBtn = document.createElement('button');
-    removeBtn.className = 'remove-channel-btn';
-    removeBtn.textContent = '✕';
-    removeBtn.type = 'button';
-    removeBtn.addEventListener('click', () => row.remove());
-
-    top.append(labelInput, removeBtn);
-
-    const checkboxWrap = document.createElement('div');
-    checkboxWrap.className = 'pin-checkboxes';
-
-    PIN_LABELS.forEach((pinLabel, i) => {
-      const wrap = document.createElement('label');
-      wrap.className = 'pin-checkbox-label';
-
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.value = String(i);
-      checkbox.checked = selectedPins.includes(i);
-
-      wrap.append(checkbox, document.createTextNode(pinLabel));
-      checkboxWrap.appendChild(wrap);
-    });
-
-    row.append(top, checkboxWrap);
-    channelsContainer.appendChild(row);
-  }
-
-  addChannelBtn.addEventListener('click', () => addChannelRow());
-
-  saveConfigBtn.addEventListener('click', async () => {
-    setupError.classList.remove('visible');
-
-    const rows = Array.from(channelsContainer.querySelectorAll('.channel-row'));
-    const config = [];
-    const usedPins = new Set();
-
-    for (const row of rows) {
-      const label = row.querySelector('.channel-label-input').value.trim();
-      const pins = Array.from(row.querySelectorAll('.pin-checkboxes input:checked'))
-        .map(cb => parseInt(cb.value, 10));
-
-      if (!label) { setupError.textContent = 'Every slider needs a name.'; setupError.classList.add('visible'); return; }
-      if (pins.length === 0) { setupError.textContent = `"${label}" needs at least one pin selected.`; setupError.classList.add('visible'); return; }
-
-      for (const p of pins) {
-        if (usedPins.has(p)) {
-          setupError.textContent = `${PIN_LABELS[p]} is used by more than one slider — each pin can only belong to one.`;
-          setupError.classList.add('visible');
-          return;
+  // Writes each value that differs from what the device confirmed. Only the
+  // newest value is sent, and a failed write is simply tried again.
+  async function sync() {
+    for (const output of outputs) {
+      const value = output.value(), key = String(value);
+      if (key === output.sent) continue;
+      output.sent = null;  // unknown until every write has succeeded
+      try {
+        let complete = true;
+        for (const c of output.chars) {
+          if (paused || !outputs.includes(output)) { complete = false; break; }
+          await write(c, Uint8Array.from(value));
         }
-        usedPins.add(p);
+        if (complete) output.sent = key;
+      } catch (err) {
+        console.error('Write failed:', err);
       }
-
-      config.push({ label, pins });
     }
+    setTimeout(sync, 50);
+  }
+  sync();
 
-    if (config.length === 0) {
-      setupError.textContent = 'Add at least one slider before saving.';
-      setupError.classList.add('visible');
-      return;
+  // ---------- Views ----------
+  function show(view) {
+    for (const node of document.querySelectorAll('[data-in]')) node.hidden = !node.dataset.in.split(' ').includes(view);
+    $('connectBtn').textContent = view === 'connecting' ? 'Connecting…' : 'Connect';
+    $('connectBtn').disabled = view === 'connecting' || !navigator.bluetooth;
+  }
+
+  function say(message, id = 'error') {
+    $(id).textContent = message;
+    $(id).hidden = !message;
+  }
+
+  function setConnected(on) {
+    $('dot').classList.toggle('on', on);
+    $('dot').setAttribute('aria-label', on ? 'Connected' : 'Not connected');
+    if (!on) {
+      $('battery').textContent = '--%';
+      $('battery').classList.remove('low');
     }
+  }
 
-    if (!configCharacteristic) return;
+  const hasSetup = () => config.length > 0 || (strip !== null && strip.pin !== NO_STRIP);
 
-    try {
-      const json = JSON.stringify(config);
-      await configCharacteristic.writeValue(new TextEncoder().encode(json));
-      currentConfig = config;
-      renderSliderPanel(config);
-    } catch (err) {
-      console.error('Failed to save config:', err);
-      setupError.textContent = 'Saving to the Fursuit32 failed — try again.';
-      setupError.classList.add('visible');
-    }
-  });
+  // ---------- Controls ----------
+  const stripBytes = (s = strip) => [s.pin, s.count, s.r, s.g, s.b, s.w, s.brightness, s.effect];
 
-  reconfigureBtn.addEventListener('click', () => {
-    renderSetupPanel(currentConfig);
-  });
+  function renderControls() {
+    outputs = [];
+    const stripPin = strip ? strip.pin : NO_STRIP;
 
-  // ---------- Customize (name / icon / background) ----------
-  customizeBtn.addEventListener('click', () => {
-    customizeError.classList.remove('visible');
-    nameInput.value = currentDeviceName;
-    iconUrlInput.value = currentSiteSettings.icon || '';
-    backgroundUrlInput.value = currentSiteSettings.background || '';
-    customizePanel.classList.remove('hidden');
-    setupPanel.classList.add('hidden');
-    sliderPanel.classList.add('hidden');
-  });
+    $('sliders').replaceChildren(...config.map((slider, i) => {
+      const pins = slider.pins.filter(p => p !== stripPin);
+      const note = pins.length ? pins.map(p => 'GPIO ' + PINS[p]).join(' + ') : 'used by strip';
+      const input = el('input', { type: 'range', max: 255, value: levels[i], disabled: !pins.length });
+      const small = el('small');
+      const paint = () => { fill(input); small.textContent = `${note} · ${percent(input.value)}`; };
+      input.oninput = () => { levels[i] = Number(input.value); paint(); };
+      paint();
 
-  closeCustomizeBtn.addEventListener('click', () => {
-    customizePanel.classList.add('hidden');
-    if (currentConfig.length > 0) renderSliderPanel(currentConfig);
-  });
-
-  saveCustomizeBtn.addEventListener('click', async () => {
-    customizeError.classList.remove('visible');
-
-    const newName = nameInput.value.trim();
-    if (!newName) {
-      customizeError.textContent = "Device name can't be empty.";
-      customizeError.classList.add('visible');
-      return;
-    }
-
-    const newIcon = iconUrlInput.value.trim();
-    const newBackground = backgroundUrlInput.value.trim();
-    const nameChanged = newName !== currentDeviceName;
-
-    try {
-      // Site settings first — these apply instantly, no restart.
-      const siteJson = JSON.stringify({ icon: newIcon, background: newBackground });
-      await siteCharacteristic.writeValue(new TextEncoder().encode(siteJson));
-      currentSiteSettings = { icon: newIcon, background: newBackground };
-      applyIcon(newIcon);
-      applyBackground(newBackground);
-
-      if (nameChanged) {
-        customizeError.textContent = 'Saving new name — Fursuit32 is restarting. Reconnect in a few seconds.';
-        customizeError.classList.add('visible');
-        await nameCharacteristic.writeValue(new TextEncoder().encode(newName));
-        // The ESP32 restarts itself right after this write, which will
-        // drop the connection — onDisconnected() handles resetting the UI.
-      } else {
-        customizePanel.classList.add('hidden');
-        if (currentConfig.length > 0) renderSliderPanel(currentConfig);
-      }
-    } catch (err) {
-      console.error('Failed to save customization:', err);
-      customizeError.textContent = nameChanged
-        ? 'Name change failed to send — it may still restart. Reconnect and check.'
-        : 'Saving failed — try again.';
-      customizeError.classList.add('visible');
-    }
-  });
-
-  async function connect() {
-    try {
-      bleDevice = await navigator.bluetooth.requestDevice({
-        filters: [{ services: [SERVICE_UUID] }],
-        optionalServices: [SERVICE_UUID],
+      if (pins.length) outputs.push({
+        chars: pins.map(p => chars[PIN_UUIDS[p]]),
+        value: () => [levels[i]],
+        // Older firmware can't report its values, so send ours (all off)
+        sent: strip ? String([levels[i]]) : null,
       });
 
-      bleDevice.addEventListener('gattserverdisconnected', onDisconnected);
+      const label = el('label', { className: 'slider' }, el('span', {}, slider.label, small), input);
+      label.style.setProperty('--c', i % 2 ? 'var(--pink)' : 'var(--blue)');
+      return label;
+    }));
+    $('slidersCard').hidden = !config.length;
 
-      const server = await bleDevice.gatt.connect();
-      const service = await server.getPrimaryService(SERVICE_UUID);
+    $('stripCard').hidden = stripPin === NO_STRIP;
+    if (strip) {
+      outputs.push({ chars: [chars[STRIP]], value: stripBytes, sent: String(stripBytes()) });
+      paintStrip();
+    }
+  }
 
-      // One batch discovery call instead of 22 sequential ones. Desktop
-      // Chrome tolerates many individual getCharacteristic() round-trips
-      // fine, but iOS's Bluetooth stack (which Bluefy has to work
-      // through) is much stricter/slower about long sequential discovery
-      // chains and can time out partway through — this was the actual
-      // cause of "connects but the site fails" on iPhone.
-      const allCharacteristics = await service.getCharacteristics();
-      const byUuid = {};
-      allCharacteristics.forEach(c => { byUuid[c.uuid.toLowerCase()] = c; });
+  // ---------- Strip ----------
+  function paintStrip() {
+    const { r, g, b, w, brightness, effect } = strip;
 
-      characteristicsByUuid = {};
-      for (const uuid of PIN_CHAR_UUIDS) {
-        characteristicsByUuid[uuid] = byUuid[uuid.toLowerCase()];
+    // Put the knob where this colour sits: angle = hue, distance = saturation
+    const max = Math.max(r, g, b), range = max - Math.min(r, g, b);
+    const sector = !range ? 0 : max === r ? (g - b) / range : max === g ? (b - r) / range + 2 : (r - g) / range + 4;
+    const angle = sector * Math.PI / 3, distance = max ? 50 * range / max : 0;
+    $('knob').style.left = 50 + distance * Math.sin(angle) + '%';
+    $('knob').style.top = 50 - distance * Math.cos(angle) + '%';
+    $('knob').style.background = max ? `rgb(${r}, ${g}, ${b})` : '#fff';
+
+    for (const [id, value] of [['white', w], ['brightness', brightness]]) {
+      $(id).value = value;
+      $(id + 'Text').textContent = percent(value);
+      fill($(id));
+    }
+    [...$('effects').children].forEach((chip, i) => {
+      chip.classList.toggle('on', i === effect);
+      chip.setAttribute('aria-pressed', i === effect);
+    });
+    $('powerBtn').textContent = brightness ? 'On' : 'Off';
+    $('powerBtn').classList.toggle('on', brightness > 0);
+  }
+
+  // Any change to the look also switches a dark strip on
+  function changeStrip(changes) {
+    Object.assign(strip, changes);
+    if (!strip.brightness) strip.brightness = lastBrightness;
+    paintStrip();
+  }
+
+  // Rainbow has its own colours, so choosing one goes back to static
+  const colourEffect = () => strip.effect === 1 ? 0 : strip.effect;
+
+  function pickColour(event) {
+    const box = $('wheel').getBoundingClientRect(), radius = box.width / 2;
+    const x = event.clientX - box.left - radius, y = event.clientY - box.top - radius;
+    const hue = (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360;
+    const saturation = Math.min(1, Math.hypot(x, y) / radius);
+    const channel = n => {
+      const k = (n + hue / 60) % 6;
+      return Math.round(255 * (1 - saturation * Math.max(0, Math.min(k, 4 - k, 1))));
+    };
+    // The centre is the white LED on its own; leaving it restores the old mix
+    if (strip.r || strip.g || strip.b) mixedWhite = strip.w;
+    const colour = saturation < .15
+      ? { r: 0, g: 0, b: 0, w: strip.w || 255 }
+      : { r: channel(5), g: channel(3), b: channel(1), w: mixedWhite };
+    changeStrip({ ...colour, effect: colourEffect() });
+  }
+
+  $('wheel').addEventListener('pointerdown', event => { $('wheel').setPointerCapture(event.pointerId); pickColour(event); });
+  $('wheel').addEventListener('pointermove', event => { if ($('wheel').hasPointerCapture(event.pointerId)) pickColour(event); });
+  $('effects').append(...EFFECTS.map((name, effect) =>
+    el('button', { className: 'chip', textContent: name, onclick: () => changeStrip({ effect }) })));
+  $('white').oninput = () => changeStrip({ w: Number($('white').value), effect: colourEffect() });
+  $('brightness').oninput = () => { strip.brightness = Number($('brightness').value); paintStrip(); };
+  // Remembered on release only, so dragging down to off keeps the old level
+  $('brightness').onchange = () => { if (strip.brightness) lastBrightness = strip.brightness; };
+  $('powerBtn').onclick = () => {
+    if (strip.brightness) lastBrightness = strip.brightness;
+    strip.brightness = strip.brightness ? 0 : lastBrightness;
+    paintStrip();
+  };
+
+  // ---------- Settings ----------
+  function openSettings(message = '') {
+    draft = config.map(s => ({ label: s.label, pins: [...s.pins] }));
+    $('stripSettings').hidden = !strip;
+    if (strip) {
+      $('pin').value = strip.pin;
+      $('count').value = strip.count || '';
+    }
+    $('name').value = deviceName;
+    $('icon').value = site.icon;
+    $('background').value = site.background;
+    renderRows();
+    say(message);
+    show('settings');
+  }
+
+  function renderRows() {
+    const stripPin = strip ? Number($('pin').value) : NO_STRIP;
+    $('rows').replaceChildren(...draft.map(slider => {
+      const name = el('input', { value: slider.label, maxLength: 20, placeholder: 'e.g. Ears' });
+      name.oninput = () => { slider.label = name.value; };
+      const remove = el('button', { className: 'chip danger', textContent: '✕', onclick: () => {
+        draft.splice(draft.indexOf(slider), 1);
+        renderRows();
+      } });
+      remove.setAttribute('aria-label', 'Remove slider');
+
+      const chips = PINS.map((gpio, i) => {
+        const chip = el('button', { className: 'chip', textContent: gpio, disabled: i === stripPin });
+        const paint = on => { chip.classList.toggle('on', on); chip.setAttribute('aria-pressed', on); };
+        chip.onclick = () => {
+          const on = !slider.pins.includes(i);
+          slider.pins = on ? [...slider.pins, i] : slider.pins.filter(p => p !== i);
+          paint(on);
+        };
+        paint(slider.pins.includes(i));
+        return chip;
+      });
+
+      return el('div', { className: 'slider-row' },
+        el('div', { className: 'row' }, el('label', { className: 'field' }, 'Name', name), remove),
+        el('div', { className: 'row pins' }, ...chips));
+    }));
+  }
+
+  $('pin').append(new Option('None', NO_STRIP), ...PINS.map((gpio, i) => new Option('GPIO ' + gpio, i)));
+  $('pin').onchange = () => {
+    for (const slider of draft) slider.pins = slider.pins.filter(p => p !== Number($('pin').value));
+    renderRows();
+  };
+  $('addBtn').onclick = () => { draft.push({ label: '', pins: [] }); renderRows(); };
+  $('settingsBtn').onclick = () => openSettings();
+  $('cancelBtn').onclick = () => show('control');
+
+  $('saveBtn').onclick = async () => {
+    const name = $('name').value.trim();
+    const pin = strip ? Number($('pin').value) : NO_STRIP;
+    const count = Math.min(MAX_LEDS, Math.max(0, Math.round($('count').value) || 0));
+    const sliders = draft
+      .map(s => ({ label: s.label.trim(), pins: s.pins.filter(p => p !== pin) }))
+      .filter(s => s.label || s.pins.length);  // untouched rows are ignored
+    const used = sliders.flatMap(s => s.pins);
+    const twice = used.find((p, i) => used.indexOf(p) !== i);
+    const empty = sliders.find(s => !s.pins.length);
+    const json = JSON.stringify(sliders);
+
+    const problem =
+      !name ? "The name can't be empty."
+      : sliders.some(s => !s.label) ? 'Every slider needs a name.'
+      : empty ? `"${empty.label}" needs at least one pin.`
+      : twice !== undefined ? `GPIO ${PINS[twice]} is used by more than one slider.`
+      : used.length > 16 ? 'At most 16 pins can be used by sliders.'
+      : pin !== NO_STRIP && !count ? 'How many LEDs does the strip have?'
+      : encode(json).length > 512 ? 'Too much to store: use shorter names or fewer sliders.'
+      : '';
+    say(problem);
+    if (problem) return;
+
+    const next = { icon: $('icon').value.trim(), background: $('background').value.trim() };
+    paused = true;
+    $('saveBtn').disabled = true;
+    try {
+      if (configBroken || json !== JSON.stringify(config)) {
+        await write(chars[CONFIG], encode(json));
+        config = sliders;
+        configBroken = false;
+        levels = sliders.map(() => 0);  // the device switches every slider pin off
+        renderControls();
       }
-      batteryCharacteristic = byUuid[BATTERY_CHAR_UUID.toLowerCase()];
-      configCharacteristic = byUuid[CONFIG_CHAR_UUID.toLowerCase()];
-      nameCharacteristic = byUuid[NAME_CHAR_UUID.toLowerCase()];
-      siteCharacteristic = byUuid[SITE_CHAR_UUID.toLowerCase()];
-
-      if (!batteryCharacteristic || !configCharacteristic || !nameCharacteristic || !siteCharacteristic
-          || PIN_CHAR_UUIDS.some(uuid => !characteristicsByUuid[uuid])) {
-        throw new Error('One or more expected characteristics were not found on the device.');
+      if (strip && (pin !== strip.pin || count !== strip.count)) {
+        const moved = { ...strip, pin, count };
+        await write(chars[STRIP], Uint8Array.from(stripBytes(moved)));
+        strip = moved;
+        renderControls();
       }
-
-      setConnected(true);
-      customizeBtn.classList.remove('hidden');
-
-      // Fetch device name and apply it as the page heading.
-      try {
-        const nameValue = await nameCharacteristic.readValue();
-        currentDeviceName = new TextDecoder().decode(nameValue) || 'Fursuit32';
-        deviceNameHeading.textContent = currentDeviceName;
-      } catch (err) {
-        console.error('Failed to read device name:', err);
+      if (next.icon !== site.icon || next.background !== site.background) {
+        await write(chars[SITE], encode(JSON.stringify(next)));
+        site = next;
+        applySite();
       }
-
-      // Fetch icon/background URLs and apply them.
-      try {
-        const siteValue = await siteCharacteristic.readValue();
-        const siteText = new TextDecoder().decode(siteValue);
-        currentSiteSettings = JSON.parse(siteText || '{}');
-      } catch (err) {
-        console.error('Failed to read site settings, using defaults:', err);
-        currentSiteSettings = { icon: '', background: '' };
-      }
-      applyIcon(currentSiteSettings.icon);
-      applyBackground(currentSiteSettings.background);
-
-      // Read whatever config the Fursuit32 currently has saved. Empty
-      // array means nobody's configured it yet — show the wizard.
-      // Otherwise render sliders straight from what's stored on-device.
-      let config = [];
-      try {
-        const configValue = await configCharacteristic.readValue();
-        const configText = new TextDecoder().decode(configValue);
-        config = JSON.parse(configText || '[]');
-      } catch (err) {
-        console.error('Failed to read config, treating as unconfigured:', err);
-        config = [];
-      }
-
-      currentConfig = config;
-      if (config.length === 0) {
-        renderSetupPanel([]);
+      if (name !== deviceName) {
+        say('Restarting with the new name. Reconnect in a few seconds.', 'notice');
+        await write(chars[NAME], encode(name));
       } else {
-        renderSliderPanel(config);
+        show('control');
       }
+    } catch (err) {
+      console.error('Save failed:', err);
+      say('Saving failed. Try again.');
+    } finally {
+      paused = false;
+      $('saveBtn').disabled = false;
+    }
+  };
 
-      // Don't wait for the first poll interval — show battery right away.
-      try {
-        const value = await batteryCharacteristic.readValue();
-        const percent = value.getUint8(0);
-        batteryRow.classList.add('visible');
-        batteryText.textContent = `${percent}%`;
-        batteryFill.style.width = `${percent}%`;
-        batteryFill.classList.toggle('low', percent <= 20);
-      } catch (err) {
-        console.error('Initial battery read failed:', err);
+  function applySite() {
+    $('titleImg').src = site.icon.trim() || 'title.png';
+    // A custom background drifts like the stickers do, in both themes
+    const background = site.background.trim();
+    if (background) document.body.style.setProperty('--tile', `url(${JSON.stringify(background)})`);
+    else document.body.style.removeProperty('--tile');
+    // Loop after exactly one tile height, or a non-square picture would jump
+    document.body.style.removeProperty('--step');
+    if (background) {
+      const tile = new Image();
+      tile.onload = () => {
+        if (background !== site.background.trim()) return;  // changed while loading
+        document.body.style.setProperty('--step', 400 * tile.naturalHeight / tile.naturalWidth + 'px');
+      };
+      tile.src = background;
+    }
+    document.body.classList.toggle('photo', background !== '');
+  }
+
+  // ---------- Connection ----------
+  const isConfig = data => Array.isArray(data) && data.every(s =>
+    typeof s?.label === 'string' && Array.isArray(s.pins) &&
+    s.pins.every(p => Number.isInteger(p) && p >= 0 && p < PINS.length));
+
+  // Reads everything before showing controls, so connecting changes nothing
+  async function load() {
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE);
+    // One discovery call: iPhones can time out on many separate ones
+    chars = Object.fromEntries((await service.getCharacteristics()).map(c => [c.uuid.toLowerCase(), c]));
+    if ([...PIN_UUIDS, BATTERY, CONFIG, NAME, SITE].some(id => !chars[id])) throw new Error('Characteristics missing');
+
+    deviceName = await readText(chars[NAME]) || 'Fursuit32';
+    const stored = parse(await readText(chars[SITE]));
+    site = { icon: text(stored?.icon), background: text(stored?.background) };
+    const saved = parse(await readText(chars[CONFIG]) || '[]');
+    configBroken = !isConfig(saved);
+    config = configBroken ? [] : saved;
+
+    strip = null;
+    if (chars[STRIP]) {
+      const v = await read(chars[STRIP]);
+      if (v.byteLength === 8) {
+        const [pin, count, r, g, b, w, brightness, effect] = new Uint8Array(v.buffer, v.byteOffset, 8);
+        strip = { pin, count, r, g, b, w, brightness, effect };
+        if (brightness) lastBrightness = brightness;
       }
+    }
+
+    levels = [];
+    for (const slider of config) {
+      let level = 0;
+      if (strip) for (const p of slider.pins) level = Math.max(level, (await read(chars[PIN_UUIDS[p]])).getUint8(0));
+      levels.push(level);
+    }
+
+    $('deviceName').textContent = deviceName;
+    setConnected(true);
+    applySite();
+    renderControls();
+    if (configBroken) openSettings('The saved setup was unreadable. Saving replaces it.');
+    else if (hasSetup()) show('control');
+    else openSettings();
+    pollBattery();
+  }
+
+  function reset() {
+    chars = null;
+    outputs = [];
+    queue = Promise.resolve();
+    setConnected(false);
+    show('off');
+  }
+
+  $('connectBtn').onclick = async () => {
+    say('', 'notice');
+    try {
+      device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }], optionalServices: [SERVICE] });
+    } catch (err) {
+      if (err.name !== 'NotFoundError') say("Couldn't open Bluetooth. Is it switched on?", 'notice');
+      return;  // NotFoundError: the chooser was closed
+    }
+    show('connecting');
+    try {
+      device.addEventListener('gattserverdisconnected', reset);
+      await load();
     } catch (err) {
       console.error('Connection failed:', err);
-      statusText.textContent = 'Connection failed — tap to retry';
+      say("Couldn't connect. Tap Connect to try again.", 'notice');
+      device.gatt.disconnect();
+      reset();
     }
-  }
+  };
 
-  function onDisconnected() {
-    setConnected(false);
-    characteristicsByUuid = {};
-    batteryCharacteristic = null;
-    configCharacteristic = null;
-    nameCharacteristic = null;
-    siteCharacteristic = null;
-    sliders = [];
-    batteryRow.classList.remove('visible');
-    batteryText.textContent = '--%';
-  }
+  $('disconnectBtn').onclick = () => { device.gatt.disconnect(); reset(); };
 
-  connectBtn.addEventListener('click', async () => {
-    if (bleDevice && bleDevice.gatt.connected) {
-      bleDevice.gatt.disconnect();
-      setConnected(false);
-    } else {
-      await connect();
-    }
-  });
-
-  // Periodic sync: every SYNC_INTERVAL_MS, check each slider's current
-  // position and write it only if it changed since the last successful
-  // write, and only if that slider isn't already mid-write. This is
-  // deliberately decoupled from the 'input' event, which can fire far
-  // faster than BLE writes can complete — writing on every event caused
-  // overlapping writes that silently failed, which was why a fast flick
-  // to 0 often didn't register.
-  const SYNC_INTERVAL_MS = 100;
-
-  setInterval(() => {
-    sliders.forEach(async (s) => {
-      if (s.writing) return;
-
-      const current = parseInt(s.input.value, 10);
-      if (current === s.lastSent) return;
-
-      s.writing = true;
-      const duty = new Uint8Array([current]);
-
-      for (const uuid of s.charUuids) {
-        const characteristic = characteristicsByUuid[uuid];
-        if (!characteristic) continue;
-        try {
-          await characteristic.writeValue(duty);
-        } catch (err) {
-          console.error(`Write failed on ${uuid}:`, err);
-        }
-      }
-
-      s.lastSent = current;
-      s.writing = false;
-    });
-  }, SYNC_INTERVAL_MS);
-
-  // Battery polling: reads the read-only battery characteristic every
-  // few seconds and updates the icon + percentage in the header.
-  const BATTERY_POLL_INTERVAL_MS = 8000;
-
-  setInterval(async () => {
-    if (!batteryCharacteristic) return;
+  async function pollBattery() {
+    if (!chars) return;
     try {
-      const value = await batteryCharacteristic.readValue();
-      const percent = value.getUint8(0);
-
-      batteryRow.classList.add('visible');
-      batteryText.textContent = `${percent}%`;
-      batteryFill.style.width = `${percent}%`;
-      batteryFill.classList.toggle('low', percent <= 20);
+      const level = (await read(chars[BATTERY])).getUint8(0);
+      $('battery').textContent = `${level}%`;
+      $('battery').classList.toggle('low', level <= 20);
     } catch (err) {
       console.error('Battery read failed:', err);
     }
-  }, BATTERY_POLL_INTERVAL_MS);
-</script>
+  }
+  setInterval(pollBattery, 8000);
 
+  // ---------- Theme ----------
+  const paintTheme = () => { $('themeBtn').textContent = document.documentElement.dataset.theme === 'dark' ? '☀︎' : '☾'; };
+  $('themeBtn').onclick = () => {
+    const root = document.documentElement;
+    root.dataset.theme = localStorage.fursuit32Theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    paintTheme();
+  };
+  paintTheme();
+
+  show('off');
+  if (!navigator.bluetooth) say("This browser doesn't support Web Bluetooth. On iPhone, open this page in the Bluefy app.", 'notice');
+</script>
 </body>
 </html>

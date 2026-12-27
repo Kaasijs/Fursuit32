@@ -2,7 +2,7 @@
 
 # Welcome to Fursuit32! 🐾
 this is a hobby project of mine that provides an 'easy' confgurable ESP32 interface.
-Fursuit32 uses Bluetooth Low Energy (BLE), allowing you to configure and customize how you interact with for example lights and/or fans in your fursuit.
+Fursuit32 uses Bluetooth Low Energy (BLE), allowing you to configure and customize how you interact with for example lights and/or fans in your fursuit. It can also drive one SK6812 RGBW LED strip with a colour wheel and effects.
 
 # Requirements
 - ESP32
@@ -18,8 +18,31 @@ Fursuit32 uses Bluetooth Low Energy (BLE), allowing you to configure and customi
 5. Open the Fursuit32 web interface in a browser that supports BLE. On iOS, Bluefy is one supported option.
 6. Connect to your Fursuit32:
 6.1. On first boot it might take a few trys. the closer the better. when connected it will ask you to configure your pins to sliders. you can wire an LEDS to GPIO 25 and 26. and combine the 2 pins for an LED slider. you can put them in the eyes or paws or where ever you like :3
-6.2. You can customize the looks of the thing by pressing
+6.2. You can customize the name and images by pressing **Settings**.
 7. Customize it to your needs and have fun!
+
+# LED strip (SK6812 RGBW, 3 pin)
+In **Settings** pick the data pin and the number of LEDs (up to 150). Then pick a colour on the wheel (the centre is the white LED on its own) and an effect: Static, Rainbow, Chase, Theater or Blink.
+
+## Wiring (read before plugging in)
+| Item | What |
+|---|---|
+| Strip power | 5V boost converter from the LiPo, 1 A or more. If it is adjustable, set it to 5.0V with a multimeter **before** connecting anything. |
+| ESP32 power | Keep your current supply, or feed the board's 5V/VCC pin from the converter. Never put 5V or the raw LiPo on 3V3, and never power the strip from 3V3. |
+| Ground | Strip, converter and ESP32 grounds all joined. |
+| Capacitor | 1000 µF (6.3V+) across the strip's 5V and GND. + leg to 5V. |
+| Data | Data pin (GPIO 23 is a good one) → level shifter → 330-470 Ω resistor → DIN. Avoid GPIO 5, 12, 14 and 15. |
+| Switch | If you add one, put it in the strip's +5V wire, never in GND. |
+| Battery | A protected LiPo cell. |
+
+**Level shifter (74AHCT125):** pin 14 to the strip's 5V (after the switch), pin 7 to GND, pin 1 to GND, pin 2 from the data pin, pin 3 through the resistor to DIN. Tie pins 4, 5, 9, 10, 12 and 13 to GND, and put 100 nF across pins 14 and 7. Wiring data straight to the strip often works too; if you get flicker or wrong colours, add the shifter. Without it, don't switch the strip off while the ESP32 is on.
+
+Connect GND first, then power, then data.
+
+## Power
+The firmware limits the colour current of the strip to 500 mA (`STRIP_MAX_MA` in the sketch). Each LED draws up to about 1 mA extra, even when off. At the limit the strip takes about 1-1.2 A from the battery, so check your cell can do that. Two strips on the same data pin draw double: halve `STRIP_MAX_MA`.
+
+If red shows up as green, your strip uses a different colour order: change `WIRE_ORDER` in the sketch.
 
 # Setup NFC with Bluefy and Fursuit32
 Write this: bluefy://open?url=https://kaasijs.github.io/Fursuit32/ URL to a NFC hide it in your suit and your done!

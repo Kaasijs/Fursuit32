@@ -90,17 +90,25 @@
   }
   input:disabled { opacity: .4; }
 
-  .wheel {
-    position: relative; justify-self: center; width: 100%; max-width: 280px; aspect-ratio: 1;
-    border-radius: 50%; border: 4px solid var(--outline); box-shadow: var(--shadow);
-    background: radial-gradient(closest-side, #fff, transparent), conic-gradient(red, yellow, lime, cyan, blue, magenta, red);
+  .picker { display: flex; align-items: center; justify-content: center; gap: 18px; }
+  .wheel, .temp {
+    position: relative; border: 4px solid var(--outline); box-shadow: var(--shadow);
     background-origin: border-box; touch-action: none; cursor: crosshair;
     -webkit-user-select: none; user-select: none;
   }
+  /* A hue ring: the ::after circle cuts out the middle */
+  .wheel {
+    flex: 1; min-width: 0; max-width: 260px; aspect-ratio: 1; border-radius: 50%;
+    background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red);
+  }
+  .wheel::after { content: ''; position: absolute; inset: 22%; border-radius: 50%; background: var(--surface); border: 4px solid var(--outline); }
+  /* Cold white at the top, warm white at the bottom */
+  .temp { flex: none; width: 48px; align-self: stretch; border-radius: var(--pill); background: linear-gradient(#bcd8ff, #fff, #ffb45e); }
   .knob {
-    position: absolute; width: 36px; height: 36px; margin: -18px; border-radius: 50%;
+    position: absolute; z-index: 1; width: 36px; height: 36px; margin: -18px; border-radius: 50%;
     border: 4px solid #fff; box-shadow: 0 0 0 3px var(--outline); pointer-events: none;
   }
+  .temp .knob { left: 50%; background: none; }
 
   .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; font-weight: 700; }
   .field input, .field select { font: inherit; font-weight: 400; color: var(--ink); background: var(--bg); border: 3px solid var(--line); border-radius: var(--pill); padding: 6px 16px; width: 100%; min-height: 48px; }
@@ -108,7 +116,7 @@
   .slider-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding-bottom: 16px; border-bottom: 3px solid var(--line); }
   .slider-row .field { flex: 1; }
   .pins .chip { padding: 4px 10px; box-shadow: none; }
-  #effects .chip { padding: 4px 14px; font-size: 1.15rem; }
+  .effects .chip { padding: 4px 14px; font-size: 1.15rem; }
   .note { font-size: 1.1rem; color: var(--ink-soft); }
   .error { color: var(--danger); font-weight: 700; }
   footer { text-align: center; }
@@ -131,16 +139,7 @@
   <button class="chip big" id="connectBtn" data-in="off connecting">Connect</button>
 
   <div class="view" data-in="control">
-    <section class="card" id="stripCard">
-      <div class="row between">
-        <h2>Strip</h2>
-        <button class="chip" id="powerBtn">Off</button>
-      </div>
-      <div class="wheel" id="wheel" role="img" aria-label="Colour wheel: drag to pick a colour, centre for the white LED"><span class="knob" id="knob"></span></div>
-      <div class="row center" id="effects"></div>
-      <label class="slider" style="--c: var(--ink-soft)"><span>White <small id="whiteText"></small></span><input type="range" id="white" max="255"></label>
-      <label class="slider" style="--c: var(--pink)"><span>Brightness <small id="brightnessText"></small></span><input type="range" id="brightness" max="255"></label>
-    </section>
+    <div class="view" id="strips"></div>
     <section class="card" id="slidersCard">
       <h2>Sliders</h2>
       <div class="view" id="sliders"></div>
@@ -148,12 +147,10 @@
   </div>
 
   <div class="view" data-in="settings">
-    <section class="card" id="stripSettings">
-      <h2>LED strip</h2>
-      <div class="split">
-        <label class="field">Data pin<select id="pin"></select></label>
-        <label class="field">LEDs<input type="number" id="count" min="0" max="150" inputmode="numeric"></label>
-      </div>
+    <section class="card">
+      <h2>LED strips</h2>
+      <div class="view" id="stripRows"></div>
+      <div class="row"><button class="chip blue" id="addStripBtn">+ Add strip</button></div>
     </section>
     <section class="card">
       <h2>Sliders</h2>
@@ -183,10 +180,11 @@
 <script>
   // Must match the sketch: ALLOWED_PINS, the effect order and MAX_LEDS
   const PINS = [4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 0, 1, 2];
-  let pinCount = 18;  // older sketches stop at GPIO 33
   const EFFECTS = ['Static', 'Rainbow', 'Chase', 'Theater', 'Blink'];
   const MAX_LEDS = 150;
   const NO_STRIP = 255;
+  const MAX_STRIPS = 4;
+  const WARM = [120, 50], COLD = [40, 120];  // tint on the white LED: red/green, green/blue
 
   const uuid = tail => '12345678-1234-1234-1234-123456789' + tail;
   const SERVICE = uuid('abc');
@@ -208,16 +206,15 @@
   let device = null;
   let chars = null;          // characteristics by UUID while connected
   let deviceName = 'Fursuit32';
-  let site = { icon: '', background: '' };
+  let site = { icon: '', background: '', strips: [] };  // strips: their names
   let config = [];           // [{label, pins: [index into PINS]}], stored on the device
   let configBroken = false;
   let levels = [];           // one value 0-255 per slider
-  let strip = null;          // null with firmware that has no strip support
+  let strips = [];           // one per slot, pin NO_STRIP when unused
   let draft = [];            // sliders being edited in Settings
+  let stripDraft = [];       // strips being edited in Settings
   let outputs = [];          // what sync() keeps the device equal to
   let paused = false;
-  let lastBrightness = 128;
-  let mixedWhite = 0;        // white level mixed into the last wheel colour
 
   // ---------- Bluetooth ----------
   // Only one operation may run at a time, so everything goes through this queue
@@ -275,17 +272,19 @@
     }
   }
 
-  const hasSetup = () => config.length > 0 || (strip !== null && strip.pin !== NO_STRIP);
+  const hasSetup = () => config.length > 0 || stripPins().length > 0;
+  const stripPins = () => strips.map(s => s.pin).filter(p => p !== NO_STRIP);
+  const stripName = slot => site.strips[slot] || 'Strip ' + (slot + 1);
 
   // ---------- Controls ----------
-  const stripBytes = (s = strip) => [s.pin, s.count, s.r, s.g, s.b, s.w, s.brightness, s.effect];
+  const stripBytes = (slot, s) => [slot, s.pin, s.count, s.r, s.g, s.b, s.w, s.brightness, s.effect];
 
   function renderControls() {
     outputs = [];
-    const stripPin = strip ? strip.pin : NO_STRIP;
+    const taken = stripPins();
 
     $('sliders').replaceChildren(...config.map((slider, i) => {
-      const pins = slider.pins.filter(p => p !== stripPin);
+      const pins = slider.pins.filter(p => !taken.includes(p));
       const note = pins.length ? pins.map(p => 'GPIO ' + PINS[p]).join(' + ') : 'used by strip';
       const input = el('input', { type: 'range', max: 255, value: levels[i], disabled: !pins.length });
       const small = el('small');
@@ -296,8 +295,7 @@
       if (pins.length) outputs.push({
         chars: pins.map(p => chars[PIN_UUIDS[p]]),
         value: () => [levels[i]],
-        // Older firmware can't report its values, so send ours (all off)
-        sent: strip ? String([levels[i]]) : null,
+        sent: String([levels[i]]),
       });
 
       const label = el('label', { className: 'slider' }, el('span', {}, slider.label, small), input);
@@ -306,108 +304,172 @@
     }));
     $('slidersCard').hidden = !config.length;
 
-    $('stripCard').hidden = stripPin === NO_STRIP;
-    if (strip) {
-      outputs.push({ chars: [chars[STRIP]], value: stripBytes, sent: String(stripBytes()) });
-      paintStrip();
-    }
+    $('strips').replaceChildren(...strips.flatMap((strip, slot) => {
+      if (strip.pin === NO_STRIP) return [];
+      const value = () => stripBytes(slot, strip);
+      outputs.push({ chars: [chars[STRIP]], value, sent: String(value()) });
+      return [stripCard(strip, stripName(slot))];
+    }));
   }
 
-  // ---------- Strip ----------
-  function paintStrip() {
-    const { r, g, b, w, brightness, effect } = strip;
+  // ---------- Strips ----------
+  // A colour uses the RGB LEDs; white (w > 0) uses the white LED plus a tint
+  function stripCard(strip, name) {
+    const power = el('button', { className: 'chip' });
+    const knob = el('span', { className: 'knob' }), tempKnob = el('span', { className: 'knob' });
+    const wheel = el('div', { className: 'wheel', role: 'img', ariaLabel: 'Colour wheel: drag around the ring' }, knob);
+    const temp = el('div', { className: 'temp', role: 'img', ariaLabel: 'White: cold at the top, warm at the bottom' }, tempKnob);
+    const effects = el('div', { className: 'row center effects' }, ...EFFECTS.map((label, effect) =>
+      el('button', { className: 'chip', textContent: label, onclick: () => change({ effect }) })));
+    const level = el('input', { type: 'range', max: 255 }), levelText = el('small');
+    const slider = el('label', { className: 'slider' }, el('span', {}, 'Brightness', levelText), level);
+    slider.style.setProperty('--c', 'var(--pink)');
 
-    // Put the knob where this colour sits: angle = hue, distance = saturation
-    const max = Math.max(r, g, b), range = max - Math.min(r, g, b);
-    const sector = !range ? 0 : max === r ? (g - b) / range : max === g ? (b - r) / range + 2 : (r - g) / range + 4;
-    const angle = sector * Math.PI / 3, distance = max ? 50 * range / max : 0;
-    $('knob').style.left = 50 + distance * Math.sin(angle) + '%';
-    $('knob').style.top = 50 - distance * Math.cos(angle) + '%';
-    $('knob').style.background = max ? `rgb(${r}, ${g}, ${b})` : '#fff';
+    function paint() {
+      const { r, g, b, w, brightness, effect } = strip;
+      knob.hidden = w > 0;
+      tempKnob.hidden = !w;
 
-    for (const [id, value] of [['white', w], ['brightness', brightness]]) {
-      $(id).value = value;
-      $(id + 'Text').textContent = percent(value);
-      fill($(id));
+      // The knob sits on the ring at the colour's hue
+      const max = Math.max(r, g, b), range = max - Math.min(r, g, b);
+      const sector = !range ? 0 : max === r ? (g - b) / range : max === g ? (b - r) / range + 2 : (r - g) / range + 4;
+      knob.style.left = 50 + 39 * Math.sin(sector * Math.PI / 3) + '%';
+      knob.style.top = 50 - 39 * Math.cos(sector * Math.PI / 3) + '%';
+      knob.style.background = `rgb(${r}, ${g}, ${b})`;
+
+      const cold = r ? -r / WARM[0] : b / COLD[1];  // -1 warm to 1 cold
+      tempKnob.style.top = 50 - 40 * Math.max(-1, Math.min(1, cold)) + '%';
+
+      level.value = brightness;
+      levelText.textContent = percent(brightness);
+      fill(level);
+      [...effects.children].forEach((chip, i) => {
+        chip.classList.toggle('on', i === effect);
+        chip.setAttribute('aria-pressed', i === effect);
+      });
+      power.textContent = brightness ? 'On' : 'Off';
+      power.classList.toggle('on', brightness > 0);
     }
-    [...$('effects').children].forEach((chip, i) => {
-      chip.classList.toggle('on', i === effect);
-      chip.setAttribute('aria-pressed', i === effect);
+
+    // Any change to the look also switches a dark strip on
+    function change(changes) {
+      Object.assign(strip, changes);
+      if (!strip.brightness) strip.brightness = strip.last;
+      paint();
+    }
+
+    // Rainbow has its own colours, so choosing one goes back to static
+    const pick = colour => change({ ...colour, effect: strip.effect === 1 ? 0 : strip.effect });
+
+    function drag(node, move, hole = 0) {  // hole: share of the radius that ignores presses
+      node.addEventListener('pointerdown', event => {
+        const box = node.getBoundingClientRect();
+        const x = event.clientX - box.left - box.width / 2, y = event.clientY - box.top - box.height / 2;
+        if (Math.hypot(x, y) < hole * box.width / 2) return;
+        node.setPointerCapture(event.pointerId);
+        move(event, box);
+      });
+      node.addEventListener('pointermove', event => { if (node.hasPointerCapture(event.pointerId)) move(event, node.getBoundingClientRect()); });
+    }
+
+    drag(wheel, (event, box) => {
+      const x = event.clientX - box.left - box.width / 2, y = event.clientY - box.top - box.height / 2;
+      const hue = (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360;
+      const channel = n => {
+        const k = (n + hue / 60) % 6;
+        return Math.round(255 * (1 - Math.max(0, Math.min(k, 4 - k, 1))));
+      };
+      pick({ r: channel(5), g: channel(3), b: channel(1), w: 0 });
+    }, .56);
+
+    drag(temp, (event, box) => {
+      const cold = Math.max(-1, Math.min(1, (.5 - (event.clientY - box.top) / box.height) / .4));
+      const warm = Math.max(0, -cold), cool = Math.max(0, cold);
+      pick({
+        r: Math.round(warm * WARM[0]),
+        g: Math.round(warm * WARM[1] + cool * COLD[0]),
+        b: Math.round(cool * COLD[1]),
+        w: 255,
+      });
     });
-    $('powerBtn').textContent = brightness ? 'On' : 'Off';
-    $('powerBtn').classList.toggle('on', brightness > 0);
-  }
 
-  // Any change to the look also switches a dark strip on
-  function changeStrip(changes) {
-    Object.assign(strip, changes);
-    if (!strip.brightness) strip.brightness = lastBrightness;
-    paintStrip();
-  }
-
-  // Rainbow has its own colours, so choosing one goes back to static
-  const colourEffect = () => strip.effect === 1 ? 0 : strip.effect;
-
-  function pickColour(event) {
-    const box = $('wheel').getBoundingClientRect(), radius = box.width / 2;
-    const x = event.clientX - box.left - radius, y = event.clientY - box.top - radius;
-    const hue = (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360;
-    const saturation = Math.min(1, Math.hypot(x, y) / radius);
-    const channel = n => {
-      const k = (n + hue / 60) % 6;
-      return Math.round(255 * (1 - saturation * Math.max(0, Math.min(k, 4 - k, 1))));
+    level.oninput = () => { strip.brightness = Number(level.value); paint(); };
+    // Remembered on release only, so dragging down to off keeps the old level
+    level.onchange = () => { if (strip.brightness) strip.last = strip.brightness; };
+    power.onclick = () => {
+      if (strip.brightness) strip.last = strip.brightness;
+      strip.brightness = strip.brightness ? 0 : strip.last;
+      paint();
     };
-    // The centre is the white LED on its own; leaving it restores the old mix
-    if (strip.r || strip.g || strip.b) mixedWhite = strip.w;
-    const colour = saturation < .15
-      ? { r: 0, g: 0, b: 0, w: strip.w || 255 }
-      : { r: channel(5), g: channel(3), b: channel(1), w: mixedWhite };
-    changeStrip({ ...colour, effect: colourEffect() });
-  }
 
-  $('wheel').addEventListener('pointerdown', event => { $('wheel').setPointerCapture(event.pointerId); pickColour(event); });
-  $('wheel').addEventListener('pointermove', event => { if ($('wheel').hasPointerCapture(event.pointerId)) pickColour(event); });
-  $('effects').append(...EFFECTS.map((name, effect) =>
-    el('button', { className: 'chip', textContent: name, onclick: () => changeStrip({ effect }) })));
-  $('white').oninput = () => changeStrip({ w: Number($('white').value), effect: colourEffect() });
-  $('brightness').oninput = () => { strip.brightness = Number($('brightness').value); paintStrip(); };
-  // Remembered on release only, so dragging down to off keeps the old level
-  $('brightness').onchange = () => { if (strip.brightness) lastBrightness = strip.brightness; };
-  $('powerBtn').onclick = () => {
-    if (strip.brightness) lastBrightness = strip.brightness;
-    strip.brightness = strip.brightness ? 0 : lastBrightness;
-    paintStrip();
-  };
+    paint();
+    return el('section', { className: 'card' },
+      el('div', { className: 'row between' }, el('h2', { textContent: name }), power),
+      el('div', { className: 'picker' }, wheel, temp),
+      effects, slider);
+  }
 
   // ---------- Settings ----------
   function openSettings(message = '') {
     draft = config.map(s => ({ label: s.label, pins: [...s.pins] }));
-    $('stripSettings').hidden = !strip;
-    if (strip) {
-      $('pin').value = strip.pin;
-      $('count').value = strip.count || '';
-    }
+    stripDraft = strips.flatMap((s, slot) => s.pin === NO_STRIP ? []
+      : [{ slot, name: site.strips[slot] || '', pin: s.pin, count: s.count }]);
     $('name').value = deviceName;
     $('icon').value = site.icon;
     $('background').value = site.background;
+    renderStripRows();
     renderRows();
     say(message);
     show('settings');
   }
 
+  const removeButton = (list, item, label, render) => {
+    const button = el('button', { className: 'chip danger', textContent: '✕', onclick: () => {
+      list.splice(list.indexOf(item), 1);
+      render();
+    } });
+    button.setAttribute('aria-label', label);
+    return button;
+  };
+
+  function renderStripRows() {
+    $('stripRows').replaceChildren(...stripDraft.map(strip => {
+      const name = el('input', { value: strip.name, maxLength: 20, placeholder: 'Strip ' + (strip.slot + 1) });
+      name.oninput = () => { strip.name = name.value; };
+      const pin = el('select', {}, new Option('Choose…', NO_STRIP), ...PINS.map((gpio, i) => {
+        const option = new Option('GPIO ' + gpio, i);
+        option.disabled = stripDraft.some(other => other !== strip && other.pin === i);
+        return option;
+      }));
+      pin.value = strip.pin;
+      pin.onchange = () => {
+        strip.pin = Number(pin.value);
+        for (const slider of draft) slider.pins = slider.pins.filter(p => p !== strip.pin);
+        renderStripRows();
+        renderRows();
+      };
+      const count = el('input', { type: 'number', min: 0, max: MAX_LEDS, inputMode: 'numeric', value: strip.count || '' });
+      count.oninput = () => { strip.count = Math.min(MAX_LEDS, Math.max(0, Math.round(count.value) || 0)); };
+
+      const remove = removeButton(stripDraft, strip, 'Remove strip', () => { renderStripRows(); renderRows(); });
+      return el('div', { className: 'slider-row' },
+        el('div', { className: 'row' }, el('label', { className: 'field' }, 'Name', name), remove),
+        el('div', { className: 'split' },
+          el('label', { className: 'field' }, 'Data pin', pin),
+          el('label', { className: 'field' }, 'LEDs', count)));
+    }));
+    $('addStripBtn').hidden = stripDraft.length >= MAX_STRIPS;
+  }
+
   function renderRows() {
-    const stripPin = strip ? Number($('pin').value) : NO_STRIP;
+    const taken = stripDraft.map(s => s.pin);
     $('rows').replaceChildren(...draft.map(slider => {
       const name = el('input', { value: slider.label, maxLength: 20, placeholder: 'e.g. Ears' });
       name.oninput = () => { slider.label = name.value; };
-      const remove = el('button', { className: 'chip danger', textContent: '✕', onclick: () => {
-        draft.splice(draft.indexOf(slider), 1);
-        renderRows();
-      } });
-      remove.setAttribute('aria-label', 'Remove slider');
+      const remove = removeButton(draft, slider, 'Remove slider', renderRows);
 
-      const chips = PINS.slice(0, pinCount).map((gpio, i) => {
-        const chip = el('button', { className: 'chip', textContent: gpio, disabled: i === stripPin });
+      const chips = PINS.map((gpio, i) => {
+        const chip = el('button', { className: 'chip', textContent: gpio, disabled: taken.includes(i) });
         const paint = on => { chip.classList.toggle('on', on); chip.setAttribute('aria-pressed', on); };
         chip.onclick = () => {
           const on = !slider.pins.includes(i);
@@ -424,9 +486,10 @@
     }));
   }
 
-  $('pin').onchange = () => {
-    for (const slider of draft) slider.pins = slider.pins.filter(p => p !== Number($('pin').value));
-    renderRows();
+  $('addStripBtn').onclick = () => {
+    const slot = [0, 1, 2, 3].find(n => !stripDraft.some(s => s.slot === n));
+    stripDraft.push({ slot, name: '', pin: NO_STRIP, count: 0 });
+    renderStripRows();
   };
   $('addBtn').onclick = () => { draft.push({ label: '', pins: [] }); renderRows(); };
   $('settingsBtn').onclick = () => openSettings();
@@ -434,15 +497,17 @@
 
   $('saveBtn').onclick = async () => {
     const name = $('name').value.trim();
-    const pin = strip ? Number($('pin').value) : NO_STRIP;
-    const count = Math.min(MAX_LEDS, Math.max(0, Math.round($('count').value) || 0));
+    const taken = stripDraft.map(s => s.pin);
     const sliders = draft
-      .map(s => ({ label: s.label.trim(), pins: s.pins.filter(p => p !== pin) }))
+      .map(s => ({ label: s.label.trim(), pins: s.pins.filter(p => !taken.includes(p)) }))
       .filter(s => s.label || s.pins.length);  // untouched rows are ignored
     const used = sliders.flatMap(s => s.pins);
     const twice = used.find((p, i) => used.indexOf(p) !== i);
     const empty = sliders.find(s => !s.pins.length);
     const json = JSON.stringify(sliders);
+    const names = [0, 1, 2, 3].map(slot => stripDraft.find(s => s.slot === slot)?.name.trim() || '');
+    const next = { icon: $('icon').value.trim(), background: $('background').value.trim(), strips: names };
+    const siteJson = JSON.stringify(next);
 
     const problem =
       !name ? "The name can't be empty."
@@ -450,13 +515,14 @@
       : empty ? `"${empty.label}" needs at least one pin.`
       : twice !== undefined ? `GPIO ${PINS[twice]} is used by more than one slider.`
       : used.length > 16 ? 'At most 16 pins can be used by sliders.'
-      : pin !== NO_STRIP && !count ? 'How many LEDs does the strip have?'
+      : taken.includes(NO_STRIP) ? 'Every strip needs a data pin.'
+      : stripDraft.some(s => !s.count) ? 'How many LEDs does each strip have?'
+      : siteJson !== JSON.stringify(site) && encode(siteJson).length > 512 ? 'Too much to store: use shorter strip names or image URLs.'
       : encode(json).length > 512 ? 'Too much to store: use shorter names or fewer sliders.'
       : '';
     say(problem);
     if (problem) return;
 
-    const next = { icon: $('icon').value.trim(), background: $('background').value.trim() };
     paused = true;
     $('saveBtn').disabled = true;
     try {
@@ -467,14 +533,22 @@
         levels = sliders.map(() => 0);  // the device switches every slider pin off
         renderControls();
       }
-      if (strip && (pin !== strip.pin || count !== strip.count)) {
-        const moved = { ...strip, pin, count };
-        await write(chars[STRIP], Uint8Array.from(stripBytes(moved)));
-        strip = moved;
-        renderControls();
+      const targets = strips.map((s, slot) => {
+        const wanted = stripDraft.find(d => d.slot === slot);
+        return { ...s, pin: wanted ? wanted.pin : NO_STRIP, count: wanted ? wanted.count : 0 };
+      });
+      const changed = [0, 1, 2, 3].filter(n => targets[n].pin !== strips[n].pin || targets[n].count !== strips[n].count);
+      const send = async (slot, state) => {
+        await write(chars[STRIP], Uint8Array.from(stripBytes(slot, state)));
+        strips[slot] = state;
+      };
+      // Free the old pins first: the device refuses a pin another strip holds
+      for (const n of changed) {
+        if (strips[n].pin !== NO_STRIP && strips[n].pin !== targets[n].pin) await send(n, { ...strips[n], pin: NO_STRIP });
       }
-      if (next.icon !== site.icon || next.background !== site.background) {
-        await write(chars[SITE], encode(JSON.stringify(next)));
+      for (const n of changed) await send(n, targets[n]);
+      if (siteJson !== JSON.stringify(site)) {
+        await write(chars[SITE], encode(siteJson));
         site = next;
         applySite();
       }
@@ -490,6 +564,7 @@
     } finally {
       paused = false;
       $('saveBtn').disabled = false;
+      if (chars) renderControls();  // the cards must match what did get saved
     }
   };
 
@@ -515,7 +590,7 @@
   // ---------- Connection ----------
   const isConfig = data => Array.isArray(data) && data.every(s =>
     typeof s?.label === 'string' && Array.isArray(s.pins) &&
-    s.pins.every(p => Number.isInteger(p) && p >= 0 && p < pinCount));
+    s.pins.every(p => Number.isInteger(p) && p >= 0 && p < PINS.length));
 
   // Reads everything before showing controls, so connecting changes nothing
   async function load() {
@@ -523,32 +598,29 @@
     const service = await server.getPrimaryService(SERVICE);
     // One discovery call: iPhones can time out on many separate ones
     chars = Object.fromEntries((await service.getCharacteristics()).map(c => [c.uuid.toLowerCase(), c]));
-    if ([...PIN_UUIDS.slice(0, 18), BATTERY, CONFIG, NAME, SITE].some(id => !chars[id])) throw new Error('Characteristics missing');
-    pinCount = PIN_UUIDS.filter(id => chars[id]).length;
-    $('pin').replaceChildren(new Option('None', NO_STRIP),
-      ...PINS.slice(0, pinCount).map((gpio, i) => new Option('GPIO ' + gpio, i)));
+    if ([...PIN_UUIDS, BATTERY, CONFIG, NAME, SITE, STRIP].some(id => !chars[id])) throw new Error('Characteristics missing');
 
     deviceName = await readText(chars[NAME]) || 'Fursuit32';
     const stored = parse(await readText(chars[SITE]));
-    site = { icon: text(stored?.icon), background: text(stored?.background) };
+    site = {
+      icon: text(stored?.icon), background: text(stored?.background),
+      strips: [0, 1, 2, 3].map(n => text(stored?.strips?.[n])),
+    };
     const saved = parse(await readText(chars[CONFIG]) || '[]');
     configBroken = !isConfig(saved);
     config = configBroken ? [] : saved;
 
-    strip = null;
-    if (chars[STRIP]) {
-      const v = await read(chars[STRIP]);
-      if (v.byteLength === 8) {
-        const [pin, count, r, g, b, w, brightness, effect] = new Uint8Array(v.buffer, v.byteOffset, 8);
-        strip = { pin: pin < pinCount ? pin : NO_STRIP, count, r, g, b, w, brightness, effect };
-        if (brightness) lastBrightness = brightness;
-      }
-    }
+    const v = await read(chars[STRIP]);
+    const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+    strips = [0, 1, 2, 3].map(n => {
+      const [pin, count, r, g, b, w, brightness, effect] = bytes.subarray(n * 8, n * 8 + 8);
+      return { pin, count, r, g, b, w, brightness, effect, last: brightness || 128 };
+    });
 
     levels = [];
     for (const slider of config) {
       let level = 0;
-      if (strip) for (const p of slider.pins) level = Math.max(level, (await read(chars[PIN_UUIDS[p]])).getUint8(0));
+      for (const p of slider.pins) level = Math.max(level, (await read(chars[PIN_UUIDS[p]])).getUint8(0));
       levels.push(level);
     }
 

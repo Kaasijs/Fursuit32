@@ -47,21 +47,25 @@ unsigned long lastRampTime = 0;
 const int PWM_FREQ = 5000;       // 5 kHz, fine for LEDs/motors
 const int PWM_RESOLUTION = 8;    // 8-bit -> duty range 0-255
 
-// ---------- LED strip (SK6812 RGBW, one data pin) ----------
+// ---------- LED strips (SK6812 RGBW, one data pin each) ----------
+const int MAX_STRIPS = 4;
 const int MAX_LEDS = 150;
-const uint32_t STRIP_MAX_MA = 500;     // raise only if the strip's 5 V supply can take it
+const uint32_t STRIP_MAX_MA = 500;     // shared by all strips; raise only if the 5 V supply can take it
 const uint32_t MA_PER_CHANNEL = 20;    // per LED per colour at full, rounded up
 const unsigned long STRIP_INTERVAL_MS = 20;  // one animation frame
 
 // Same order as the web page's effect buttons
 enum { FX_STATIC, FX_RAINBOW, FX_CHASE, FX_THEATER, FX_BLINK, FX_COUNT };
 
-// Same 8 bytes as the strip characteristic:
-// pin index (255 = no strip), LED count, R, G, B, W, brightness, effect
-volatile uint8_t strip[8] = { 255, 0, 255, 40, 90, 0, 0, FX_STATIC };  // boots dark: pink at brightness 0
+// The strip characteristic reads as MAX_STRIPS of these 8 bytes and is written
+// as the strip number followed by one of them:
+// pin index (255 = unused), LED count, R, G, B, W, brightness, effect
+volatile uint8_t strips[MAX_STRIPS][8];  // filled in setup()
 uint8_t frame[MAX_LEDS][4];            // one animation frame, R G B W per LED
 const uint8_t WIRE_ORDER[4] = { 1, 0, 2, 3 };  // the strip wants G R B W
-int stripIndex = -1;                   // ALLOWED_PINS index RMT drives now, -1 = none
+int drivenPin[MAX_STRIPS] = { -1, -1, -1, -1 };  // ALLOWED_PINS index RMT drives now
+int nextStrip = 0;
+rmt_reserve_memsize_t stripBlocks = RMT_MEM_NUM_BLOCKS_8;  // RMT memory per strip
 rmt_data_t stripBits[MAX_LEDS * 32];
 unsigned long lastStripTime = 0;
 
@@ -244,19 +248,32 @@ class SiteCallback : public BLECharacteristicCallbacks {
   }
 };
 
-// Colour and effect changes are not saved; only the pin and LED count are.
+// Only the pin and LED count of each strip are kept in flash
+void saveStrips() {
+  uint8_t saved[MAX_STRIPS * 2];
+  for (int s = 0; s < MAX_STRIPS; s++) {
+    saved[s * 2] = strips[s][0];
+    saved[s * 2 + 1] = strips[s][1];
+  }
+  prefs.putBytes("strips", saved, sizeof(saved));
+}
+
+// Colour and effect changes are not saved; only the pins and LED counts are.
 class StripCallback : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic *characteristic) override {
     uint8_t *data = characteristic->getData();
-    if (characteristic->getLength() != sizeof(strip) ||
-        (data[0] >= NUM_PINS && data[0] != 255) || data[1] > MAX_LEDS || data[7] >= FX_COUNT) {
-      characteristic->setValue((uint8_t *)strip, sizeof(strip));  // keep reads truthful
-      return;
+    bool ok = characteristic->getLength() == 9 && data[0] < MAX_STRIPS &&
+              (data[1] < NUM_PINS || data[1] == 255) && data[2] <= MAX_LEDS && data[8] < FX_COUNT;
+    for (int s = 0; ok && s < MAX_STRIPS; s++) {
+      if (s != data[0] && data[1] != 255 && strips[s][0] == data[1]) ok = false;  // pin taken
     }
-
-    bool moved = data[0] != strip[0] || data[1] != strip[1];
-    for (size_t i = 0; i < sizeof(strip); i++) strip[i] = data[i];
-    if (moved) prefs.putBytes("strip", data, 2);
+    if (ok) {
+      int slot = data[0];
+      bool moved = data[1] != strips[slot][0] || data[2] != strips[slot][1];
+      for (int i = 0; i < 8; i++) strips[slot][i] = data[i + 1];
+      if (moved) saveStrips();
+    }
+    characteristic->setValue((uint8_t *)strips, sizeof(strips));  // reads return every strip
   }
 };
 
@@ -306,15 +323,15 @@ void drawFrame(const uint8_t *rgbw, int count, uint8_t effect, unsigned long t) 
 // allows for this frame (counted as at least minSum, so theater's phases match).
 // 100 ns ticks, valid for both SK6812 datasheet revisions:
 // 0 = 0.3 us high, 0.9 low; 1 = 0.7 high, 0.6 low.
-void sendStrip(int pin, uint32_t brightness, uint32_t minSum) {
+void sendStrip(int pin, uint32_t brightness, uint32_t minSum, uint32_t budget) {
   const uint8_t *bytes = &frame[0][0];
   uint32_t sum = 0;
   for (size_t i = 0; i < sizeof(frame); i++) sum += bytes[i];
   sum = max(sum, minSum);
-  uint32_t mA = max<uint32_t>(sum * MA_PER_CHANNEL / 255, STRIP_MAX_MA);
+  uint32_t mA = max<uint32_t>(sum * MA_PER_CHANNEL / 255, budget);
 
   for (size_t i = 0; i < sizeof(frame); i++) {
-    uint8_t value = frame[i / 4][WIRE_ORDER[i % 4]] * brightness * STRIP_MAX_MA / (255 * mA);
+    uint8_t value = frame[i / 4][WIRE_ORDER[i % 4]] * brightness * budget / (255 * mA);
     for (int bit = 0; bit < 8; bit++) {
       bool one = value & (0x80 >> bit);
       rmt_data_t &symbol = stripBits[i * 8 + bit];
@@ -327,37 +344,64 @@ void sendStrip(int pin, uint32_t brightness, uint32_t minSum) {
   rmtWrite(pin, stripBits, sizeof(frame) * 8, 100);
 }
 
-// Runs from loop() only. Resending every time also repairs a frame that
-// a Bluetooth or flash-write interrupt corrupted.
-void updateStrip() {
-  uint8_t pinByte = strip[0];  // read once: the BLE task can change it
-  int wanted = pinByte < NUM_PINS ? pinByte : -1;
-
-  if (wanted != stripIndex) {
-    if (stripIndex >= 0) {             // blank and release the old pin
-      int pin = ALLOWED_PINS[stripIndex];
-      memset(frame, 0, sizeof(frame));
-      sendStrip(pin, 0, 0);
-      rmtDeinit(pin);
-      releasePin(pin);
-      clearPin(stripIndex);
-      stripIndex = -1;
-    }
-    if (wanted >= 0) {                 // take the new pin away from PWM
-      clearPin(wanted);
-      setDuty(wanted, 0);
-      // All 8 RMT memory blocks: fewest refill interrupts to be late for
-      if (rmtInit(ALLOWED_PINS[wanted], RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_8, 10000000)) stripIndex = wanted;
-    }
+bool isStripPin(int i) {
+  for (int s = 0; s < MAX_STRIPS; s++) {
+    if (drivenPin[s] == i) return true;
   }
-  if (stripIndex < 0) return;
+  return false;
+}
 
-  uint8_t rgbw[4] = { strip[2], strip[3], strip[4], strip[5] };
-  int count = strip[1];
-  uint8_t effect = strip[7];
-  drawFrame(rgbw, count, effect, millis());
-  uint32_t fullestPhase = (count + 2) / 3 * (rgbw[0] + rgbw[1] + rgbw[2] + rgbw[3]);
-  sendStrip(ALLOWED_PINS[stripIndex], strip[6], effect == FX_THEATER ? fullestPhase : 0);
+int wantedPin(int s) {
+  uint8_t pin = strips[s][0];  // read once: the BLE task can change it
+  return pin < NUM_PINS ? pin : -1;
+}
+
+// Runs from loop() only, one strip per call. Resending every time also repairs
+// a frame that a Bluetooth or flash-write interrupt corrupted.
+void updateStrips() {
+  // Share the 8 RMT memory blocks between the strips in use: the more each
+  // gets, the fewer refill interrupts can be late
+  int used = 0;
+  for (int s = 0; s < MAX_STRIPS; s++) used += wantedPin(s) >= 0;
+  rmt_reserve_memsize_t blocks = used < 2 ? RMT_MEM_NUM_BLOCKS_8
+                               : used == 2 ? RMT_MEM_NUM_BLOCKS_4 : RMT_MEM_NUM_BLOCKS_2;
+  bool resize = blocks != stripBlocks;
+  stripBlocks = blocks;
+
+  // Release every old pin first, so another strip can take it over
+  for (int s = 0; s < MAX_STRIPS; s++) {
+    if (drivenPin[s] < 0 || (!resize && drivenPin[s] == wantedPin(s))) continue;
+    int pin = ALLOWED_PINS[drivenPin[s]];
+    memset(frame, 0, sizeof(frame));
+    sendStrip(pin, 0, 0, STRIP_MAX_MA);
+    rmtDeinit(pin);
+    releasePin(pin);
+    clearPin(drivenPin[s]);
+    drivenPin[s] = -1;
+  }
+
+  int s = nextStrip;
+  nextStrip = (nextStrip + 1) % MAX_STRIPS;
+  int wanted = wantedPin(s);
+  if (wanted < 0) return;
+
+  if (drivenPin[s] < 0) {  // take the new pin away from PWM
+    clearPin(wanted);
+    setDuty(wanted, 0);
+    if (!rmtInit(ALLOWED_PINS[wanted], RMT_TX_MODE, stripBlocks, 10000000)) return;
+    drivenPin[s] = wanted;
+  }
+
+  uint32_t active = 0;
+  for (int i = 0; i < MAX_STRIPS; i++) active += drivenPin[i] >= 0;
+
+  uint8_t state[8];
+  for (int i = 0; i < 8; i++) state[i] = strips[s][i];
+  int count = state[1];
+  uint8_t effect = state[7];
+  drawFrame(state + 2, count, effect, millis());
+  uint32_t fullestPhase = (count + 2) / 3 * (state[2] + state[3] + state[4] + state[5]);
+  sendStrip(ALLOWED_PINS[wanted], state[6], effect == FX_THEATER ? fullestPhase : 0, STRIP_MAX_MA / active);
 }
 
 void setup() {
@@ -366,10 +410,18 @@ void setup() {
   savedChannelConfig = prefs.getString("cfg", "[]");
   savedDeviceName = prefs.getString("name", "Fursuit32");
   savedSiteSettings = prefs.getString("site", "{}");
-  uint8_t saved[2];
-  if (prefs.getBytes("strip", saved, 2) == 2 && saved[1] <= MAX_LEDS) {
-    strip[0] = saved[0];
-    strip[1] = saved[1];
+  // Unused strips are pink at brightness 0, so a new one starts dark
+  const uint8_t blank[8] = { 255, 0, 255, 40, 90, 0, 0, FX_STATIC };
+  for (int n = 0; n < MAX_STRIPS; n++) {
+    for (int i = 0; i < 8; i++) strips[n][i] = blank[i];
+  }
+  uint8_t saved[MAX_STRIPS * 2];
+  size_t found = prefs.getBytes("strips", saved, sizeof(saved));
+  for (size_t n = 0; n < found / 2; n++) {
+    if (saved[n * 2 + 1] <= MAX_LEDS) {
+      strips[n][0] = saved[n * 2];
+      strips[n][1] = saved[n * 2 + 1];
+    }
   }
 
   // ---- Hold every assignable pin low ----
@@ -430,12 +482,12 @@ void setup() {
   pCharSite->setCallbacks(new SiteCallback());
   pCharSite->setValue((uint8_t *)savedSiteSettings.c_str(), savedSiteSettings.length());
 
-  // LED strip: read (current state) and write (new state), 8 bytes
+  // LED strips: read returns every strip, write changes one
   BLECharacteristic *pCharStrip = pService->createCharacteristic(
       STRIP_UUID,
       BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
   pCharStrip->setCallbacks(new StripCallback());
-  pCharStrip->setValue((uint8_t *)strip, sizeof(strip));
+  pCharStrip->setValue((uint8_t *)strips, sizeof(strips));
 
   pService->start();
 
@@ -453,16 +505,17 @@ void loop() {
     lastRampTime += RAMP_INTERVAL_MS;  // not "= now": strip frames must not slow the ramp
 
     for (int i = 0; i < NUM_PINS; i++) {
-      if (i == stripIndex) continue;
+      if (isStripPin(i)) continue;
       int target = targetDuty[i];  // snapshot — BLE task could change it mid-loop
       int step = constrain(target - currentDuty[i], -RAMP_STEP, RAMP_STEP);
       setDuty(i, currentDuty[i] + step);
     }
   }
 
-  if (now - lastStripTime >= STRIP_INTERVAL_MS) {
+  // Spread over the frame time, so the ramp gets a turn between strips
+  if (now - lastStripTime >= STRIP_INTERVAL_MS / MAX_STRIPS) {
     lastStripTime = now;
-    updateStrip();
+    updateStrips();
   }
 
   if (now - lastBatteryReadTime >= BATTERY_READ_INTERVAL_MS) {

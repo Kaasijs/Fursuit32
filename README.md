@@ -2,7 +2,7 @@
 
 # Welcome to Fursuit32! 🐾
 this is a hobby project of mine that provides an 'easy' confgurable ESP32 interface.
-Fursuit32 uses Bluetooth Low Energy (BLE), allowing you to configure and customize how you interact with for example lights and/or fans in your fursuit. It can also drive one SK6812 RGBW LED strip with a colour wheel and effects.
+Fursuit32 uses Bluetooth Low Energy (BLE), allowing you to configure and customize how you interact with for example lights and/or fans in your fursuit. It can also drive up to 4 SK6812 RGBW LED strips, each with a colour wheel and effects.
 
 # Requirements
 - ESP32
@@ -33,10 +33,10 @@ Some pins have a second job, so use them last:
 | GPIO 2 | Onboard LED on the D1 mini32. If your wiring pulls it high, uploading fails. |
 | GPIO 5, 12, 15 | Read at power-on. GPIO 12 pulled high stops the board from starting. |
 
-The new pins need the current sketch flashed. The sketch no longer prints to the Serial Monitor.
+The web page only works with the current sketch, so flash it again after an update. The sketch no longer prints to the Serial Monitor.
 
-# LED strip (SK6812 RGBW, 3 pin)
-In **Settings** pick the data pin and the number of LEDs (up to 150). Then pick a colour on the wheel (the centre is the white LED on its own) and an effect: Static, Rainbow, Chase, Theater or Blink.
+# LED strips (SK6812 RGBW, 3 pin)
+In **Settings** press **+ Add strip**, name it and pick its data pin and number of LEDs (up to 150). You can add 4, each on its own pin. Every strip gets its own card: pick a colour on the ring, or a warm to cold white on the slider beside it, then an effect (Static, Rainbow, Chase, Theater or Blink). The strips have one white LED, so warm and cold are made by adding a little amber or blue to it.
 
 ## Wiring (read before plugging in)
 | Item | What |
@@ -45,7 +45,7 @@ In **Settings** pick the data pin and the number of LEDs (up to 150). Then pick 
 | ESP32 power | Keep your current supply, or feed the board's 5V/VCC pin from the converter. Never put 5V or the raw LiPo on 3V3, and never power the strip from 3V3. |
 | Ground | Strip, converter and ESP32 grounds all joined. |
 | Capacitor | 1000 µF (6.3V+) across the strip's 5V and GND. + leg to 5V. |
-| Data | Data pin (GPIO 23 is a good one) → level shifter → 330-470 Ω resistor → DIN. Avoid GPIO 0-2, 5, 12, 14 and 15. |
+| Data | One data pin per strip (GPIO 23 is a good one) → level shifter → 330-470 Ω resistor → DIN. Avoid GPIO 0-2, 5, 12, 14 and 15. |
 | Switch | If you add one, put it in the strip's +5V wire, never in GND. |
 | Battery | A protected LiPo cell. |
 
@@ -54,7 +54,7 @@ In **Settings** pick the data pin and the number of LEDs (up to 150). Then pick 
 Connect GND first, then power, then data.
 
 ## Power
-The firmware limits the colour current of the strip to 500 mA (`STRIP_MAX_MA` in the sketch). Each LED draws up to about 1 mA extra, even when off. At the limit the strip takes about 1-1.2 A from the battery, so check your cell can do that. Two strips on the same data pin draw double: halve `STRIP_MAX_MA`.
+The firmware limits the colour current of all strips together to 500 mA (`STRIP_MAX_MA` in the sketch). Each LED draws up to about 1 mA extra, even when off. At the limit one 150 LED strip takes about 1-1.2 A from the battery, and four of them about 2 A (dark LEDs alone draw up to 0.6 A), so check your cell and converter can do that. The limit is split evenly between the strips you added. Two strips wired to the same data pin draw double: halve `STRIP_MAX_MA`.
 
 If red shows up as green, your strip uses a different colour order: change `WIRE_ORDER` in the sketch.
 

@@ -3,6 +3,12 @@
 #include <BLEUtils.h>
 #include <BLE2902.h>
 #include <Preferences.h>  // built into the ESP32 core — no new library install needed
+#if CONFIG_IDF_TARGET_ESP32C3   // drives the strips over SPI, see "Strip output"
+#include <driver/spi_master.h>
+#include <esp_rom_gpio.h>
+#include <soc/gpio_sig_map.h>
+#include <soc/spi_periph.h>
+#endif
 
 // ---------- Assignable pins ----------
 // Per board: the GPIOs that can drive an output, how many can do PWM at once
@@ -66,7 +72,7 @@ const int PWM_RESOLUTION = 8;    // 8-bit -> duty range 0-255
 
 // ---------- LED strips (SK6812 RGBW, one data pin each) ----------
 const int MAX_STRIPS = 4;
-// Each strip in use needs its own RMT channel: the C3 has only 2
+// One strip per RMT channel; the C3, which uses SPI, is held to 2 as well
 const uint8_t MAX_ACTIVE_STRIPS = min(MAX_STRIPS, SOC_RMT_TX_CANDIDATES_PER_GROUP);
 const int MAX_LEDS = 150;
 const uint32_t STRIP_MAX_MA = 500;     // shared by all strips; raise only if the 5 V supply can take it
@@ -84,8 +90,6 @@ uint8_t frame[MAX_LEDS][4];            // one animation frame, R G B W per LED
 const uint8_t WIRE_ORDER[4] = { 1, 0, 2, 3 };  // the strip wants G R B W
 int drivenPin[MAX_STRIPS] = { -1, -1, -1, -1 };  // ALLOWED_PINS index RMT drives now
 int nextStrip = 0;
-rmt_reserve_memsize_t stripBlocks = RMT_MEM_NUM_BLOCKS_1;  // RMT memory per strip
-rmt_data_t stripBits[MAX_LEDS * 32];
 unsigned long lastStripTime = 0;
 
 // ---------- Persistent storage ----------
@@ -343,10 +347,96 @@ void drawFrame(const uint8_t *rgbw, int count, uint8_t effect, unsigned long t) 
   }
 }
 
+// ---------- Strip output ----------
+// attachStrip() takes a pin, writeStrip() sends MAX_LEDS * 4 bytes in wire
+// order, detachStrip() lets go. resizeStrips() is true if the strips have to be
+// attached again because their number changed.
+#if CONFIG_IDF_TARGET_ESP32C3
+// SPI with DMA: the hardware feeds the whole frame by itself, so Bluetooth
+// interrupts can't disturb it on this single core. 4 SPI bits at 3.2 MHz make
+// one strip bit: 1000 = 0, 1100 = 1.
+const int STRIP_GAP = 40;  // 100 us of low before and after: latches the frame
+DMA_ATTR uint8_t stripSpi[STRIP_GAP + MAX_LEDS * 16 + STRIP_GAP];  // zeroed, only the middle changes
+spi_device_handle_t spi = nullptr;
+
+bool attachStrip(int pin) {
+  if (!spi) {
+    spi_bus_config_t bus = {};  // also makes the data line idle low
+    bus.mosi_io_num = pin;
+    bus.miso_io_num = bus.sclk_io_num = bus.quadwp_io_num = bus.quadhd_io_num = -1;
+    bus.max_transfer_sz = sizeof(stripSpi);
+    spi_device_interface_config_t device = {};
+    device.clock_speed_hz = 3200000;
+    device.spics_io_num = -1;
+    device.queue_size = 1;
+    if (spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) return false;
+    if (spi_bus_add_device(SPI2_HOST, &device, &spi) != ESP_OK) {
+      spi_bus_free(SPI2_HOST);
+      return false;
+    }
+  }
+  pinMode(pin, OUTPUT);  // a plain low pin between frames
+  digitalWrite(pin, LOW);
+  return true;
+}
+
+void writeStrip(int pin, const uint8_t *data) {
+  const uint8_t pairs[4] = { 0x88, 0x8C, 0xC8, 0xCC };  // two strip bits per SPI byte
+  uint8_t *out = stripSpi + STRIP_GAP;
+  for (int i = 0; i < MAX_LEDS * 4; i++) {
+    for (int shift = 6; shift >= 0; shift -= 2) *out++ = pairs[(data[i] >> shift) & 3];
+  }
+  spi_transaction_t frameOut = {};
+  frameOut.length = sizeof(stripSpi) * 8;
+  frameOut.tx_buffer = stripSpi;
+  // One SPI port serves every strip: route it to this pin just for its frame
+  esp_rom_gpio_connect_out_signal(pin, spi_periph_signal[SPI2_HOST].spid_out, false, false);
+  spi_device_transmit(spi, &frameOut);
+  esp_rom_gpio_connect_out_signal(pin, SIG_GPIO_OUT_IDX, false, false);
+}
+
+void detachStrip(int pin) {}
+
+bool resizeStrips(int used) { return false; }
+
+#else
+// RMT. 100 ns ticks, valid for both SK6812 datasheet revisions:
+// 0 = 0.3 us high, 0.9 low; 1 = 0.7 high, 0.6 low.
+rmt_reserve_memsize_t stripBlocks = RMT_MEM_NUM_BLOCKS_1;  // RMT memory per strip
+rmt_data_t stripBits[MAX_LEDS * 32];
+
+bool attachStrip(int pin) {
+  return rmtInit(pin, RMT_TX_MODE, stripBlocks, 10000000);
+}
+
+void writeStrip(int pin, const uint8_t *data) {
+  for (int i = 0; i < MAX_LEDS * 32; i++) {
+    bool one = data[i / 8] & (0x80 >> (i % 8));
+    stripBits[i].level0 = 1;
+    stripBits[i].duration0 = one ? 7 : 3;
+    stripBits[i].level1 = 0;
+    stripBits[i].duration1 = one ? 6 : 9;
+  }
+  rmtWrite(pin, stripBits, MAX_LEDS * 32, 100);
+}
+
+void detachStrip(int pin) {
+  rmtDeinit(pin);
+}
+
+// Share the chip's RMT memory blocks (8, 4 on the S3) between the strips in
+// use: the more each gets, the fewer refill interrupts can be late
+bool resizeStrips(int used) {
+  int share = used < 2 ? 1 : used == 2 ? 2 : 4;
+  rmt_reserve_memsize_t blocks = (rmt_reserve_memsize_t)(SOC_RMT_TX_CANDIDATES_PER_GROUP / share);
+  bool resize = blocks != stripBlocks;
+  stripBlocks = blocks;
+  return resize;
+}
+#endif
+
 // Dims frame[] and sends it. Brightness is a share of what the current budget
 // allows for this frame (counted as at least minSum, so theater's phases match).
-// 100 ns ticks, valid for both SK6812 datasheet revisions:
-// 0 = 0.3 us high, 0.9 low; 1 = 0.7 high, 0.6 low.
 void sendStrip(int pin, uint32_t brightness, uint32_t minSum, uint32_t budget) {
   const uint8_t *bytes = &frame[0][0];
   uint32_t sum = 0;
@@ -354,18 +444,11 @@ void sendStrip(int pin, uint32_t brightness, uint32_t minSum, uint32_t budget) {
   sum = max(sum, minSum);
   uint32_t mA = max<uint32_t>(sum * MA_PER_CHANNEL / 255, budget);
 
+  uint8_t wire[MAX_LEDS * 4];
   for (size_t i = 0; i < sizeof(frame); i++) {
-    uint8_t value = frame[i / 4][WIRE_ORDER[i % 4]] * brightness * budget / (255 * mA);
-    for (int bit = 0; bit < 8; bit++) {
-      bool one = value & (0x80 >> bit);
-      rmt_data_t &symbol = stripBits[i * 8 + bit];
-      symbol.level0 = 1;
-      symbol.duration0 = one ? 7 : 3;
-      symbol.level1 = 0;
-      symbol.duration1 = one ? 6 : 9;
-    }
+    wire[i] = frame[i / 4][WIRE_ORDER[i % 4]] * brightness * budget / (255 * mA);
   }
-  rmtWrite(pin, stripBits, sizeof(frame) * 8, 100);
+  writeStrip(pin, wire);
 }
 
 bool isStripPin(int i) {
@@ -383,14 +466,9 @@ int wantedPin(int s) {
 // Runs from loop() only, one strip per call. Resending every time also repairs
 // a frame that a Bluetooth or flash-write interrupt corrupted.
 void updateStrips() {
-  // Share the chip's RMT memory blocks (8, 4 on the S3, 2 on the C3) between the strips in use: the more each
-  // gets, the fewer refill interrupts can be late
   int used = 0;
   for (int s = 0; s < MAX_STRIPS; s++) used += wantedPin(s) >= 0;
-  int share = used < 2 ? 1 : used == 2 ? 2 : 4;
-  rmt_reserve_memsize_t blocks = (rmt_reserve_memsize_t)(SOC_RMT_TX_CANDIDATES_PER_GROUP / share);
-  bool resize = blocks != stripBlocks;
-  stripBlocks = blocks;
+  bool resize = resizeStrips(used);
 
   // Release every old pin first, so another strip can take it over
   for (int s = 0; s < MAX_STRIPS; s++) {
@@ -398,7 +476,7 @@ void updateStrips() {
     int pin = ALLOWED_PINS[drivenPin[s]];
     memset(frame, 0, sizeof(frame));
     sendStrip(pin, 0, 0, STRIP_MAX_MA);
-    rmtDeinit(pin);
+    detachStrip(pin);
     releasePin(pin);
     clearPin(drivenPin[s]);
     drivenPin[s] = -1;
@@ -412,7 +490,7 @@ void updateStrips() {
   if (drivenPin[s] < 0) {  // take the new pin away from PWM
     clearPin(wanted);
     setDuty(wanted, 0);
-    if (!rmtInit(ALLOWED_PINS[wanted], RMT_TX_MODE, stripBlocks, 10000000)) return;
+    if (!attachStrip(ALLOWED_PINS[wanted])) return;
     drivenPin[s] = wanted;
   }
 

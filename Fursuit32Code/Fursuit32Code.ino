@@ -5,21 +5,38 @@
 #include <Preferences.h>  // built into the ESP32 core — no new library install needed
 
 // ---------- Assignable pins ----------
-// The GPIOs that can drive an output. GPIO6-11 are wired to the flash,
-// GPIO34-39 are input only and GPIO3 is left to the USB chip, which drives it.
-// The web page and saved setups use the position in
-// this list, so only ever add new pins at the end.
-// GPIO0-2 also serve booting and USB (see the README), so there is no Serial
-// logging: it would drive GPIO1.
+// Per board: the GPIOs that can drive an output, how many can do PWM at once
+// and the battery sense pin. The web page reads the list from the board and
+// saved setups use the position in it, so only ever add new pins at the end.
+// There is no Serial logging: it would drive one of these pins.
+#if CONFIG_IDF_TARGET_ESP32S3
+// ESP32-S3 Super Mini. Left out: 0, 45, 46 (read at power-on), 19, 20 (USB),
+// 26-37 (flash/PSRAM) and 1 (battery). 48 also drives the onboard RGB LED.
+const int ALLOWED_PINS[] = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 43, 44, 47, 48 };
+const uint8_t MAX_PWM = 8;
+const int BATTERY_PIN = 1;
+#elif CONFIG_IDF_TARGET_ESP32C3
+// ESP32-C3 Super Mini. Left out: 0 (battery), 11-17 (flash) and 18, 19 (USB).
+// 2, 8 and 9 are read at power-on; 9 is also the BOOT button.
+const int ALLOWED_PINS[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21 };
+const uint8_t MAX_PWM = 6;
+const int BATTERY_PIN = 0;
+#elif CONFIG_IDF_TARGET_ESP32
+// Original ESP32 (D1 mini32). Left out: 3 (driven by the USB chip), 6-11
+// (flash) and 34-39 (input only).
 const int ALLOWED_PINS[] = { 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 0, 1, 2 };
-const int NUM_PINS = sizeof(ALLOWED_PINS) / sizeof(ALLOWED_PINS[0]);  // 21
+const uint8_t MAX_PWM = 16;
+const int BATTERY_PIN = 35;
+#else
+#error "No pin list for this chip: use an ESP32, ESP32-S3 or ESP32-C3"
+#endif
+const int NUM_PINS = sizeof(ALLOWED_PINS) / sizeof(ALLOWED_PINS[0]);
 
 // ---------- Battery monitoring ----------
 // Fixed hardware sense pin — not part of the configurable pin pool,
 // since it's not an output and shouldn't be reassignable.
 // Voltage divider (2x 100k) halves the LiPo voltage before it
 // reaches the ADC pin, so real battery voltage = 2x what we read.
-const int BATTERY_PIN = 35;
 const float DIVIDER_RATIO = 2.0;      // R1=R2=100k -> divide by 2
 const float BATTERY_EMPTY_V = 3.3;    // rough single-cell LiPo empty cutoff
 const float BATTERY_FULL_V = 4.2;     // single-cell LiPo full charge
@@ -49,6 +66,8 @@ const int PWM_RESOLUTION = 8;    // 8-bit -> duty range 0-255
 
 // ---------- LED strips (SK6812 RGBW, one data pin each) ----------
 const int MAX_STRIPS = 4;
+// Each strip in use needs its own RMT channel: the C3 has only 2
+const uint8_t MAX_ACTIVE_STRIPS = min(MAX_STRIPS, SOC_RMT_TX_CANDIDATES_PER_GROUP);
 const int MAX_LEDS = 150;
 const uint32_t STRIP_MAX_MA = 500;     // shared by all strips; raise only if the 5 V supply can take it
 const uint32_t MA_PER_CHANNEL = 20;    // per LED per colour at full, rounded up
@@ -65,12 +84,12 @@ uint8_t frame[MAX_LEDS][4];            // one animation frame, R G B W per LED
 const uint8_t WIRE_ORDER[4] = { 1, 0, 2, 3 };  // the strip wants G R B W
 int drivenPin[MAX_STRIPS] = { -1, -1, -1, -1 };  // ALLOWED_PINS index RMT drives now
 int nextStrip = 0;
-rmt_reserve_memsize_t stripBlocks = RMT_MEM_NUM_BLOCKS_8;  // RMT memory per strip
+rmt_reserve_memsize_t stripBlocks = RMT_MEM_NUM_BLOCKS_1;  // RMT memory per strip
 rmt_data_t stripBits[MAX_LEDS * 32];
 unsigned long lastStripTime = 0;
 
 // ---------- Persistent storage ----------
-// The 21 pins are always physically available — what's configurable
+// The pins are always physically available — what's configurable
 // is which of them get grouped into which labeled slider. That
 // grouping is just an opaque JSON string as far as the ESP32 is
 // concerned; we don't parse it, just store/return it, so no JSON
@@ -92,8 +111,8 @@ String savedSiteSettings = "{}";
 
 // ---------- BLE UUIDs ----------
 // One characteristic per assignable pin, generated as
-// ...789a01 through ...789a15 (hex 1-21) to keep this file short
-// instead of hand-writing 21 #defines. Fixed-purpose characteristics
+// ...789a01, ...789a02 and so on (hex) to keep this file short
+// instead of hand-writing a #define each. Fixed-purpose characteristics
 // use a separate ...789bNN range so they can never collide.
 #define SERVICE_UUID "12345678-1234-1234-1234-123456789abc"
 #define BATTERY_UUID "12345678-1234-1234-1234-123456789b01"
@@ -101,10 +120,11 @@ String savedSiteSettings = "{}";
 #define NAME_UUID    "12345678-1234-1234-1234-123456789b03"
 #define SITE_UUID    "12345678-1234-1234-1234-123456789b04"
 #define STRIP_UUID   "12345678-1234-1234-1234-123456789b05"
+#define BOARD_UUID   "12345678-1234-1234-1234-123456789b06"
 
 String pinCharUuid(int index) {
   char buf[6];
-  snprintf(buf, sizeof(buf), "%02x", index + 1);  // 01..15 (hex)
+  snprintf(buf, sizeof(buf), "%02x", index + 1);  // 01, 02, ... (hex)
   return "12345678-1234-1234-1234-123456789a" + String(buf);
 }
 
@@ -264,9 +284,13 @@ class StripCallback : public BLECharacteristicCallbacks {
     uint8_t *data = characteristic->getData();
     bool ok = characteristic->getLength() == 9 && data[0] < MAX_STRIPS &&
               (data[1] < NUM_PINS || data[1] == 255) && data[2] <= MAX_LEDS && data[8] < FX_COUNT;
+    int others = 0;
     for (int s = 0; ok && s < MAX_STRIPS; s++) {
-      if (s != data[0] && data[1] != 255 && strips[s][0] == data[1]) ok = false;  // pin taken
+      if (s == data[0] || data[1] == 255) continue;
+      if (strips[s][0] == data[1]) ok = false;  // pin taken
+      others += strips[s][0] != 255;
     }
+    if (others >= MAX_ACTIVE_STRIPS) ok = false;  // no RMT channel left
     if (ok) {
       int slot = data[0];
       bool moved = data[1] != strips[slot][0] || data[2] != strips[slot][1];
@@ -277,13 +301,13 @@ class StripCallback : public BLECharacteristicCallbacks {
   }
 };
 
-// A pin holds a PWM channel only while its duty is above 0: the ESP32
-// has 16 channels but there are 21 assignable pins.
+// A pin holds a PWM channel only while its duty is above 0: there are more
+// assignable pins than channels.
 void setDuty(int i, uint8_t duty) {
   int pin = ALLOWED_PINS[i];
   if (duty == currentDuty[i]) return;
   if (currentDuty[i] == 0 && !ledcAttach(pin, PWM_FREQ, PWM_RESOLUTION)) {
-    clearPin(i);  // all 16 channels busy: drop the request, don't start it later
+    clearPin(i);  // all channels busy: drop the request, don't start it later
     return;
   }
   ledcWrite(pin, duty);
@@ -359,12 +383,12 @@ int wantedPin(int s) {
 // Runs from loop() only, one strip per call. Resending every time also repairs
 // a frame that a Bluetooth or flash-write interrupt corrupted.
 void updateStrips() {
-  // Share the 8 RMT memory blocks between the strips in use: the more each
+  // Share the chip's RMT memory blocks (8, 4 on the S3, 2 on the C3) between the strips in use: the more each
   // gets, the fewer refill interrupts can be late
   int used = 0;
   for (int s = 0; s < MAX_STRIPS; s++) used += wantedPin(s) >= 0;
-  rmt_reserve_memsize_t blocks = used < 2 ? RMT_MEM_NUM_BLOCKS_8
-                               : used == 2 ? RMT_MEM_NUM_BLOCKS_4 : RMT_MEM_NUM_BLOCKS_2;
+  int share = used < 2 ? 1 : used == 2 ? 2 : 4;
+  rmt_reserve_memsize_t blocks = (rmt_reserve_memsize_t)(SOC_RMT_TX_CANDIDATES_PER_GROUP / share);
   bool resize = blocks != stripBlocks;
   stripBlocks = blocks;
 
@@ -433,13 +457,8 @@ void setup() {
   pServer = BLEDevice::createServer();
   pServer->setCallbacks(new ServerCallbacks());
 
-  // With 26 characteristics on this service (21 pins + battery + config
-  // + name + site + strip), the default handle count from createService(uuid)
-  // isn't nearly enough — each characteristic needs its own GATT
-  // handles, and running out mid-setup breaks the service silently
-  // (which looks like "can't connect" from the phone's side, since the
-  // service never finishes registering correctly). 80 handles gives
-  // comfortable headroom above the ~53 actually needed.
+  // Each characteristic needs 2 handles, and running out breaks the service
+  // silently. The default is far too low; 80 covers the board with most pins.
   BLEService *pService = pServer->createService(BLEUUID(SERVICE_UUID), 80);
 
   for (int i = 0; i < NUM_PINS; i++) {
@@ -488,6 +507,11 @@ void setup() {
       BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
   pCharStrip->setCallbacks(new StripCallback());
   pCharStrip->setValue((uint8_t *)strips, sizeof(strips));
+
+  // Board: read only, the PWM and strip limits, then the GPIO of each pin characteristic
+  uint8_t board[NUM_PINS + 2] = { MAX_PWM, MAX_ACTIVE_STRIPS };
+  for (int i = 0; i < NUM_PINS; i++) board[i + 2] = ALLOWED_PINS[i];
+  pService->createCharacteristic(BOARD_UUID, BLECharacteristic::PROPERTY_READ)->setValue(board, sizeof(board));
 
   pService->start();
 

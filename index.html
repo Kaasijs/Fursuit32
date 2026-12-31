@@ -178,8 +178,7 @@
 </main>
 
 <script>
-  // Must match the sketch: ALLOWED_PINS, the effect order and MAX_LEDS
-  const PINS = [4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 0, 1, 2];
+  // Must match the sketch: the effect order and MAX_LEDS
   const EFFECTS = ['Static', 'Rainbow', 'Chase', 'Theater', 'Blink'];
   const MAX_LEDS = 150;
   const NO_STRIP = 255;
@@ -188,8 +187,8 @@
 
   const uuid = tail => '12345678-1234-1234-1234-123456789' + tail;
   const SERVICE = uuid('abc');
-  const PIN_UUIDS = PINS.map((_, i) => uuid('a' + (i + 1).toString(16).padStart(2, '0')));
-  const BATTERY = uuid('b01'), CONFIG = uuid('b02'), NAME = uuid('b03'), SITE = uuid('b04'), STRIP = uuid('b05');
+  const pinUuid = i => uuid('a' + (i + 1).toString(16).padStart(2, '0'));
+  const BATTERY = uuid('b01'), CONFIG = uuid('b02'), NAME = uuid('b03'), SITE = uuid('b04'), STRIP = uuid('b05'), BOARD = uuid('b06');
 
   const $ = id => document.getElementById(id);
   const el = (tag, props = {}, ...children) => {
@@ -205,6 +204,9 @@
 
   let device = null;
   let chars = null;          // characteristics by UUID while connected
+  let PINS = [];             // the board's GPIOs, in pin characteristic order
+  let maxPwm = 0;            // how many of them can run at once
+  let maxStrips = 0;
   let deviceName = 'Fursuit32';
   let site = { icon: '', background: '', strips: [] };  // strips: their names
   let config = [];           // [{label, pins: [index into PINS]}], stored on the device
@@ -293,7 +295,7 @@
       paint();
 
       if (pins.length) outputs.push({
-        chars: pins.map(p => chars[PIN_UUIDS[p]]),
+        chars: pins.map(p => chars[pinUuid(p)]),
         value: () => [levels[i]],
         sent: String([levels[i]]),
       });
@@ -458,7 +460,7 @@
           el('label', { className: 'field' }, 'Data pin', pin),
           el('label', { className: 'field' }, 'LEDs', count)));
     }));
-    $('addStripBtn').hidden = stripDraft.length >= MAX_STRIPS;
+    $('addStripBtn').hidden = stripDraft.length >= maxStrips;
   }
 
   function renderRows() {
@@ -514,7 +516,7 @@
       : sliders.some(s => !s.label) ? 'Every slider needs a name.'
       : empty ? `"${empty.label}" needs at least one pin.`
       : twice !== undefined ? `GPIO ${PINS[twice]} is used by more than one slider.`
-      : used.length > 16 ? 'At most 16 pins can be used by sliders.'
+      : used.length > maxPwm ? `At most ${maxPwm} pins can be used by sliders.`
       : taken.includes(NO_STRIP) ? 'Every strip needs a data pin.'
       : stripDraft.some(s => !s.count) ? 'How many LEDs does each strip have?'
       : siteJson !== JSON.stringify(site) && encode(siteJson).length > 512 ? 'Too much to store: use shorter strip names or image URLs.'
@@ -598,7 +600,9 @@
     const service = await server.getPrimaryService(SERVICE);
     // One discovery call: iPhones can time out on many separate ones
     chars = Object.fromEntries((await service.getCharacteristics()).map(c => [c.uuid.toLowerCase(), c]));
-    if ([...PIN_UUIDS, BATTERY, CONFIG, NAME, SITE, STRIP].some(id => !chars[id])) throw new Error('Characteristics missing');
+    if ([BATTERY, CONFIG, NAME, SITE, STRIP, BOARD].some(id => !chars[id])) throw new Error('Characteristics missing');
+    const board = await read(chars[BOARD]);
+    [maxPwm, maxStrips, ...PINS] = new Uint8Array(board.buffer, board.byteOffset, board.byteLength);
 
     deviceName = await readText(chars[NAME]) || 'Fursuit32';
     const stored = parse(await readText(chars[SITE]));
@@ -620,7 +624,7 @@
     levels = [];
     for (const slider of config) {
       let level = 0;
-      for (const p of slider.pins) level = Math.max(level, (await read(chars[PIN_UUIDS[p]])).getUint8(0));
+      for (const p of slider.pins) level = Math.max(level, (await read(chars[pinUuid(p)])).getUint8(0));
       levels.push(level);
     }
 
